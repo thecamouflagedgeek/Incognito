@@ -80,7 +80,8 @@ export class ApiService {
   // demo instead; VITE_USE_MOCK_FALLBACK=true (opt-in) falls back to it when the backend is unreachable.
   private static forceMock: boolean = import.meta.env.VITE_FORCE_MOCK === 'true';
   private static mockFallback: boolean = import.meta.env.VITE_USE_MOCK_FALLBACK === 'true';
-  private static stubAdminKey: string = import.meta.env.VITE_STUB_ADMIN_KEY || 'adm';
+  // Staff identity and role come from this verified bearer token (Supabase Auth JWT), never from client headers.
+  private static accessToken: string = import.meta.env.VITE_STAFF_TOKEN || '';
 
   public static setUser(user: User) {
     this.user = user;
@@ -88,6 +89,10 @@ export class ApiService {
 
   public static getUser(): User {
     return this.user;
+  }
+
+  public static setAccessToken(token: string) {
+    this.accessToken = token;
   }
 
   public static setForceMock(mock: boolean) {
@@ -119,8 +124,7 @@ export class ApiService {
         signal: init.signal ?? controller.signal,
         headers: {
           'Content-Type': 'application/json',
-          'X-Stub-Admin': this.stubAdminKey,
-          'X-Staff-Id': this.user.id,
+          ...(this.accessToken ? { Authorization: `Bearer ${this.accessToken}` } : {}),
           ...(init.headers || {})
         }
       });
@@ -800,7 +804,7 @@ export class ApiService {
     try {
       const res = await fetch(
         `${this.apiBaseUrl}/hr/cases/${encodeURIComponent(complaintId)}/evidence/${encodeURIComponent(evidenceId)}/file`,
-        { headers: { 'X-Stub-Admin': this.stubAdminKey, 'X-Staff-Id': this.user.id } }
+        { headers: this.accessToken ? { Authorization: `Bearer ${this.accessToken}` } : {} }
       );
       if (!res.ok) {
         const body = await res.json().catch(() => null);
@@ -825,7 +829,7 @@ export class ApiService {
     if (this.forceMock) return this.unavailable();
     try {
       const res = await fetch(`${this.apiBaseUrl}/hr/cases/${encodeURIComponent(complaintId)}/export.pdf`, {
-        headers: { 'X-Stub-Admin': this.stubAdminKey, 'X-Staff-Id': this.user.id }
+        headers: this.accessToken ? { Authorization: `Bearer ${this.accessToken}` } : {}
       });
       if (!res.ok) {
         const body = await res.json().catch(() => null);
