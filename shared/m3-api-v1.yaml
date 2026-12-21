@@ -1139,6 +1139,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /_stub/dev-token:
+    post:
+      summary: Dev Token
+      description: 'Development-only stand-in for Supabase Auth: mint a short-lived
+        bearer token for a seeded staff record.
+
+        The route is only mounted in APP_ENV=development and the signing secret only
+        exists there.'
+      operationId: dev_token__stub_dev_token_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DevTokenIn'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /_stub/cases:
     get:
       summary: Cases
@@ -1861,6 +1888,17 @@ components:
       required:
       - decision
       title: DecisionIn
+    DevTokenIn:
+      properties:
+        staff_id:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Staff Id
+      type: object
+      required:
+      - staff_id
+      title: DevTokenIn
     EnrollIn:
       properties:
         commitment:
