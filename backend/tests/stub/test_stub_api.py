@@ -185,6 +185,7 @@ def test_contract_matches_served_routes():
     contract = yaml.safe_load((Path(__file__).resolve().parents[3] / "shared/api-contract.yaml").read_text())
     documented = {(p, m.upper()) for p, ops in contract["paths"].items() for m in ops if m != "parameters"}
     app = create_app(dict(ENV))
+    # /hr has explicit staff policies; /_stub is development-only; /api/v1 is documented in shared/m3-api-v1.yaml.
     served = {(path, m.upper()) for path, ops in app.openapi()["paths"].items() for m in ops
-              if not path.startswith(("/_stub", "/hr"))}
+              if not path.startswith(("/_stub", "/hr", "/api/v1"))}
     assert documented == served
