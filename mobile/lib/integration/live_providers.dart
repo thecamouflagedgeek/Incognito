@@ -27,8 +27,7 @@ final incognitoApiProvider = Provider((ref) => IncognitoApi(apiBaseUrl));
 /// Real local WebView proving by default. ZK_PROVER=offline is for the offline stub only.
 final zkProverProvider = Provider<ZkProver>((ref) {
   final key = ref.watch(identityKeyProvider);
-  if (const String.fromEnvironment('ZK_PROVER', defaultValue: 'webview') !=
-      'webview') {
+  if (const String.fromEnvironment('ZK_PROVER') == 'offline') {
     return OfflineProver(key);
   }
   final prover = WebViewProver(key);

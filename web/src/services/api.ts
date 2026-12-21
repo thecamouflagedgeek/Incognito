@@ -76,11 +76,8 @@ export async function checkBackendHealth(baseUrl: string): Promise<boolean> {
 export class ApiService {
   private static user: User = DEMO_USERS[0]; // Default Sarah Jenkins
   private static apiBaseUrl: string = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
-  // Live data only: the integration API (backend/app/stub, /hr/* routes) enforces access control server-side, and an
-  // unreachable backend surfaces as an error, never as substitute data. VITE_FORCE_MOCK=true runs the in-browser
-  // demo instead; VITE_USE_MOCK_FALLBACK=true (opt-in) falls back to it when the backend is unreachable.
-  private static forceMock: boolean = import.meta.env.VITE_FORCE_MOCK === 'true';
-  private static mockFallback: boolean = import.meta.env.VITE_USE_MOCK_FALLBACK === 'true';
+  // Only an explicitly selected demo uses mock data. Live requests always fail closed.
+  private static readonly forceMock: boolean = import.meta.env.VITE_FORCE_MOCK === 'true';
   private static stubAdminKey: string = import.meta.env.VITE_STUB_ADMIN_KEY || 'adm';
   // Investigator X25519 vault decryption keys: session memory only, per staff id. Never persisted or logged.
   private static vaultPrivateKeys: Map<string, string> = new Map();
@@ -133,10 +130,6 @@ export class ApiService {
     return this.user;
   }
 
-  public static setForceMock(mock: boolean) {
-    this.forceMock = mock;
-  }
-
   public static isForceMock(): boolean {
     return this.forceMock;
   }
@@ -150,7 +143,7 @@ export class ApiService {
   }
 
   // --- LIVE BACKEND ---
-  // Returns null when the mock should answer instead (forced mock, or backend unreachable with fallback on).
+  // Returns null when the mock should answer instead.
   private static async live<T>(path: string, init: RequestInit = {}): Promise<ApiResponse<T> | null> {
     if (this.forceMock) return null;
     const timestamp = () => new Date().toISOString();
@@ -176,8 +169,6 @@ export class ApiService {
       if (init.method && init.method !== 'GET') queueMicrotask(refreshDashboard);
       return { success: true, status: res.status, data: body as T, source: 'real_backend', timestamp: timestamp() };
     } catch {
-      // For mutations (POST, PUT, PATCH, DELETE), never silently fall back to mock when live request fails
-      if (this.mockFallback && (!init.method || init.method === 'GET')) return null;
       const write = !!init.method && init.method !== 'GET';
       return { success: false, status: 0, error: write ? 'Backend unreachable: nothing was saved' : 'Backend unreachable', source: 'real_backend', timestamp: timestamp() };
     } finally {

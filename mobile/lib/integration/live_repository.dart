@@ -214,10 +214,38 @@ class LiveRepository implements EmployeeRepository, StoryReportRepository {
     Map<String, Object?> payload,
     Iterable<({String path, String name})> files,
   ) async {
-    final created = await _zk.submitReport({
-      ...payload,
-      'client_nonce': randomNonce(),
-    });
+    late Json created;
+    try {
+      created = await _zk.submitReport({
+        ...payload,
+        'client_nonce': randomNonce(),
+      });
+    } on ApiFailure catch (e) {
+      if (_zk.repeatDemo &&
+          e.status == 422 &&
+          e.reason == 'claim_integrity' &&
+          e.flags.contains('duplicate_content') &&
+          files.isEmpty) {
+        // Only recover a report this phone already holds a case token for.
+        // Never rewrite the narrative or claim a second case was created.
+        for (final existing in await reports()) {
+          if (existing.title == payload['title'] &&
+              existing.description == payload['description'] &&
+              existing.category == payload['category'] &&
+              existing.suggestedCategories.join('|') ==
+                  (payload['categories'] as List).join('|') &&
+              (payload['incident_date'] == null
+                  ? !existing.dateIsIncident
+                  : existing.dateIsIncident &&
+                        DateFormat('yyyy-MM-dd').format(existing.date) ==
+                            payload['incident_date'])) {
+            existing.alreadySubmitted = true;
+            return existing;
+          }
+        }
+      }
+      rethrow;
+    }
     final caseId = created['case_id'] as String,
         token = created['case_token'] as String;
     await _vault.add(caseId, token);
@@ -270,13 +298,16 @@ class LiveRepository implements EmployeeRepository, StoryReportRepository {
     String description,
     DateTime date,
     List<String> files,
-  ) => _submit({
-    'category': category,
-    'categories': [category],
-    'title': title,
-    'description': description,
-    'incident_date': DateFormat('yyyy-MM-dd').format(date),
-  }, files.map((p) => (path: p, name: p.replaceAll(r'\', '/').split('/').last)));
+  ) => _submit(
+    {
+      'category': category,
+      'categories': [category],
+      'title': title,
+      'description': description,
+      'incident_date': DateFormat('yyyy-MM-dd').format(date),
+    },
+    files.map((p) => (path: p, name: p.replaceAll(r'\', '/').split('/').last)),
+  );
 
   @override
   Future<Report> submitStory(StorySubmission submission) => _submit(

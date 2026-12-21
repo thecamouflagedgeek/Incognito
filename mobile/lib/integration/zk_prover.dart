@@ -65,12 +65,19 @@ class OfflineProver implements ZkProver {
     required String onchainRoot,
     required String message,
     required String scope,
+    bool demoReportNonce = false,
   }) async {
     final secret = await _key.load();
     return {
       'merkle_tree_depth': 16,
       'merkle_tree_root': onchainRoot,
-      'nullifier': _hash([...secret, ...utf8.encode(scope)]).toString(),
+      // Fresh submissions in the offline demo can share a day. Replaying an
+      // identical proof still fails; challenge proofs remain deterministic.
+      'nullifier': _hash([
+        ...secret,
+        ...utf8.encode(scope),
+        if (demoReportNonce) ...randomBytes(32),
+      ]).toString(),
       'message': bytes32Text(message).toString(),
       'scope': bytes32Text(scope).toString(),
       'points': List.filled(8, '0'),

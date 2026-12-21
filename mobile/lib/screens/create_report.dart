@@ -11,6 +11,7 @@ import '../data/repository.dart';
 import '../widgets/components.dart';
 import '../core/theme.dart';
 import '../integration/errors.dart';
+import '../integration/reporter_zk.dart';
 
 class EvidenceSelection {
   EvidenceSelection(this.name, this.size, this.path, this.image);
@@ -299,7 +300,9 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
             'This creates a local demo case only. There is no backend acceptance, upload, or cryptographic seal. Demo data disappears when the session is cleared or the app closes.',
             chainText(
               'Your phone proves you are an employee without saying which one, and the proof is checked on Polygon. This takes a few seconds. One report per day.',
-              'Test backend: the proof is not checked cryptographically and nothing goes on-chain. One report per day.',
+              demoAllowMultipleReports
+                  ? 'Test backend: repeat reports are enabled. The proof is not checked cryptographically and nothing goes on-chain.'
+                  : 'Test backend: the proof is not checked cryptographically and nothing goes on-chain. One report per day.',
             ),
           ),
         ),
@@ -346,10 +349,12 @@ class SuccessScreen extends StatelessWidget {
             Text(
               modeText(
                 'Local demo report created.\nBackend acceptance: unavailable.\nEvidence seal: unavailable.',
-                chainText(
-                  'Report accepted and sealed on Polygon.\nKeep this phone: it holds the only key to this case.',
-                  'Report accepted and sealed in the audit log (offline test chain).\nKeep this phone: it holds the only key to this case.',
-                ),
+                report.alreadySubmitted
+                    ? 'This report was already accepted. Opening your existing case; no duplicate case was created.'
+                    : chainText(
+                        'Report accepted and sealed on Polygon.\nKeep this phone: it holds the only key to this case.',
+                        'Report accepted and sealed in the audit log (offline test chain).\nKeep this phone: it holds the only key to this case.',
+                      ),
               ),
             ),
           ],

@@ -179,7 +179,7 @@ void main() {
     expect(find.text('Marcus Vance'), findsOneWidget);
     expect(find.text('David Kim'), findsOneWidget);
     expect(find.text('Committee member A'), findsNothing);
-    expect(find.text('Submit challenge'), findsOneWidget);
+    expect(find.text('Review & Submit Challenge'), findsOneWidget);
   }, skip: skip != false);
 
   testWidgets(

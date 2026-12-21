@@ -18,6 +18,15 @@ String friendlyError(
     return 'Could not prepare your membership proof on this phone. Check your connection and try again.';
   }
   if (error is ApiFailure) {
+    if (error.reason == 'claim_integrity') {
+      if (error.flags.contains('duplicate_content')) {
+        return 'This exact report is already submitted. Check My Reports for your existing case.';
+      }
+      if (error.flags.contains('too_little_detail')) {
+        return 'Please describe the situation in at least 10 characters. Your draft is saved here.';
+      }
+      return 'Please check the report title and description. Your draft remains here.';
+    }
     return switch (error.reason) {
       'replay' => 'This was already submitted. One report per day, and one challenge per committee member.',
       'bad_enroll_code' =>
@@ -28,6 +37,9 @@ String friendlyError(
       'missing_witness_code' => 'Enter your witness code first.',
       'invitation_not_found' => 'That witness code has no invitations.',
       'already_responded' => 'You have already responded to this invitation.',
+      'unknown_category' => 'Please select a supported report category.',
+      'invalid_payload' =>
+        'Please check the required report fields. Your draft remains here.',
       'too_many_files' => 'A case can hold up to five evidence files.',
       'file_too_large' => 'Each evidence file must be under 20 MB.',
       'invalid_proof' ||

@@ -30,6 +30,7 @@ class Report {
   final bool dateIsIncident;
   final List<CommitteeMember> committee;
   String status = 'Committee assigned';
+  bool alreadySubmitted = false;
   // Reflect & Reform (live mode): outcome and reform actions once HR resolves the case.
   String? resolutionOutcome;
   List<String> resolutionActions = const [];
