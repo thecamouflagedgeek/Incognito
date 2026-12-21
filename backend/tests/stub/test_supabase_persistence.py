@@ -112,15 +112,21 @@ def test_full_workflow_uses_canonical_columns_encrypts_and_survives_restart(env,
 
 
 def test_failed_write_returns_503_and_changes_nothing(env, db):
+    def chain_events():
+        # The background anchorer appends chain_anchor rows concurrently; they are not part of the
+        # rejected write under test. Count only real audit events.
+        return [r for r in db.rows["audit_events"] if r["event_type"] != "chain_anchor"]
+
     with app_client(env, db) as c:
         r = submit(c).json()
         case_id, token = r["case_id"], r["case_token"]
-        events_before = len(db.rows["audit_events"])
+        events_before = [str(r["metadata"]["seq"]) + r["event_hash"] for r in chain_events()]
         db.fail_on.add("investigation_messages")
         res = c.post(f"/reports/{case_id}/messages", headers=auth(token), json={"text": "Lost?"})
         assert res.status_code == 503 and res.json()["detail"]["reason"] == "persistence_failed"
         assert all(m["text"] != "Lost?" for m in c.get(f"/reports/{case_id}/messages", headers=auth(token)).json())
-        assert len(db.rows["audit_events"]) == events_before  # no audit entry for something that did not happen
+        # No audit entry for something that did not happen (background anchors excluded).
+        assert [str(r["metadata"]["seq"]) + r["event_hash"] for r in chain_events()] == events_before
 
         db.fail_on.clear()
         db.fail_on.add("incognito-evidence")

@@ -232,8 +232,8 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
           modeText(
             'Evidence is optional. Demo selections are not uploaded, sealed, or placed in public storage. Upload progress and retries require the agreed upload contract.',
             chainText(
-              'Evidence is optional. Files upload after your report is accepted and are sealed with a hash anchored on Polygon. Remove names or faces you do not need to share.',
-              'Evidence is optional. Files upload after your report is accepted and are sealed with a hash in the audit log (offline test chain, not Polygon). Remove names or faces you do not need to share.',
+              'Evidence is optional. Files are encrypted on your device before upload and sealed in the audit log (anchored on Polygon when configured). Remove names or faces you do not need to share.',
+              'Evidence is optional. Files are encrypted on your device before upload and sealed in the audit log (offline test chain, not Polygon). Remove names or faces you do not need to share.',
             ),
           ),
         ),

@@ -25,3 +25,6 @@ backend/models-cache/
 .stub_state.json.*
 *.stub_state.json
 *.stub_state.json.*
+.vault_dev/
+backend/.vault_dev/
+.secrets/

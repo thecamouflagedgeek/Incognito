@@ -31,6 +31,14 @@ export interface EvidenceFile {
   storagePath: string;
   /** Review cues from evidence intake (live backend only); never a verdict on authenticity. */
   integrityFlags?: { code: string; message: string }[];
+  /** Phase 04 encrypted vault metadata (live backend). */
+  encrypted?: boolean;
+  vaultVersion?: number | null;
+  vault?: {
+    scheme: string;
+    version: number;
+    recipients: string[];
+  } | null;
 }
 
 export interface Complaint {

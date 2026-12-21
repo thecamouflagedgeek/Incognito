@@ -13,7 +13,7 @@ interface EvidenceIntegrityPanelProps {
 
 type CheckResult =
   | { state: 'checking' }
-  | { state: 'done'; verified: boolean; sha256Matches: boolean; demo: boolean }
+  | { state: 'done'; verified: boolean; sha256Matches: boolean; demo: boolean; status?: string }
   | { state: 'error'; message: string };
 
 const SEALED: Record<EvidenceFile['verificationStatus'], { label: string; cls: string }> = {
@@ -30,21 +30,26 @@ type Opened =
 export function EvidenceIntegrityPanel({ evidence, complaintId }: EvidenceIntegrityPanelProps) {
   const [checks, setChecks] = useState<Record<string, CheckResult>>({});
   const [opened, setOpened] = useState<Record<string, Opened>>({});
+  const [keyNotice, setKeyNotice] = useState<string | null>(null);
   const urls = useRef<string[]>([]);
 
   // Object URLs hold the decrypted file in memory; release them when the dossier closes.
-  useEffect(() => () => urls.current.forEach((u) => URL.revokeObjectURL(u)), []);
+  useEffect(
+    () => () => urls.current.forEach((u) => ApiService.releaseVaultObjectUrl(u)),
+    []
+  );
 
   // Opening a file is recorded in the Silent Audit by the backend.
   const toggleView = async (evId: string) => {
     const cur = opened[evId];
     if (cur?.state === 'open') {
-      URL.revokeObjectURL(cur.url);
+      ApiService.releaseVaultObjectUrl(cur.url);
+      urls.current = urls.current.filter((u) => u !== cur.url);
       setOpened((p) => Object.fromEntries(Object.entries(p).filter(([k]) => k !== evId)));
       return;
     }
     setOpened((p) => ({ ...p, [evId]: { state: 'loading' } }));
-    const res = await ApiService.openEvidenceFile(complaintId, evId);
+    const res = await ApiService.openEvidenceFile(complaintId, evId, evidence.find((e) => e.id === evId)?.encrypted === true);
     if (res.success && res.data) urls.current.push(res.data.url);
     setOpened((p) => ({
       ...p,
@@ -63,7 +68,7 @@ export function EvidenceIntegrityPanel({ evidence, complaintId }: EvidenceIntegr
       ...p,
       [evId]:
         res.success && res.data
-          ? { state: 'done', verified: res.data.verified, sha256Matches: res.data.sha256Matches, demo: res.source === 'stateful_mock' }
+          ? { state: 'done', verified: res.data.verified, sha256Matches: res.data.sha256Matches, demo: res.source === 'stateful_mock', status: res.data.verificationStatus }
           : { state: 'error', message: res.error || 'Verification failed to run' }
     }));
   };
@@ -92,6 +97,11 @@ export function EvidenceIntegrityPanel({ evidence, complaintId }: EvidenceIntegr
                       <p className="truncate text-[0.8125rem] font-semibold text-ink">{item.name}</p>
                       <span className="text-xs text-muted tabular">{item.size}</span>
                       <span className={`chip ${sealed.cls}`}>{sealed.label}</span>
+                      {item.encrypted && (
+                        <span className="chip bg-brand-50 text-brand-700" title="Encrypted on the reporter's device (AES-256-GCM); decrypted only in the authorized browser with the investigator's key">
+                          Vault v{item.vaultVersion ?? 1} · encrypted
+                        </span>
+                      )}
                     </div>
                     <p className="mt-1 truncate font-mono text-[0.6875rem] text-muted" title={item.sha256Hash}>
                       SHA-256 {shortHash(item.sha256Hash, 16, 8)}
@@ -116,31 +126,68 @@ export function EvidenceIntegrityPanel({ evidence, complaintId }: EvidenceIntegr
                   if (!o || o.state === 'loading') return null;
                   if (o.state === 'error')
                     return (
-                      <p role="alert" className="mt-3 rounded-xl bg-danger-50 px-3 py-2 text-xs text-danger-700">
-                        {o.message}
-                      </p>
+                      <div className="mt-3 rounded-xl bg-danger-50 px-3 py-2 text-xs text-danger-700">
+                        <p role="alert">{o.message}</p>
+                        {item.encrypted && o.message.includes('decryption_key_unavailable') && (
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <label className="btn btn-secondary btn-sm cursor-pointer">
+                              Load recipient private key (session only)
+                              <input
+                                type="file"
+                                accept=".key,.txt,text/plain"
+                                className="hidden"
+                                onChange={async (e) => {
+                                  const file = e.target.files?.[0];
+                                  if (!file) return;
+                                  const text = (await file.text()).trim();
+                                  if (!/^[A-Za-z0-9_-]{43}$/.test(text)) {
+                                    setKeyNotice('That file is not a base64url 32-byte vault private key.');
+                                    return;
+                                  }
+                                  ApiService.setVaultPrivateKey(ApiService.getUser().id, text);
+                                  setKeyNotice('Key loaded for this browser session only. Retry View.');
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                            <button className="btn btn-ghost btn-sm" onClick={() => ApiService.clearVaultPrivateKey(ApiService.getUser().id)}>
+                              Forget key
+                            </button>
+                          </div>
+                        )}
+                        {keyNotice && <p className="mt-1 text-muted">{keyNotice}</p>}
+                      </div>
                     );
                   return (
                     <div className="mt-3 overflow-hidden rounded-xl border border-line bg-surface">
                       {o.mime.startsWith('image/') ? (
                         <img src={o.url} alt={`Evidence ${item.name}`} className="mx-auto max-h-[28rem] w-auto object-contain" />
                       ) : o.mime === 'application/pdf' ? (
-                        // Chrome's PDF viewer does not run inside a sandboxed frame; the blob is local to this page.
-                        <iframe src={o.url} title={`Evidence ${item.name}`} className="h-[28rem] w-full" />
+                        // Restrictive rendering: never embed a PDF unsandboxed; sandbox with no
+                        // scripts/same-origin/plugins and offer download when the viewer is blocked.
+                        <div>
+                          <iframe
+                            src={o.url}
+                            title={`Evidence ${item.name}`}
+                            className="h-[28rem] w-full"
+                            sandbox=""
+                            referrerPolicy="no-referrer"
+                          />
+                          <p className="border-t border-line px-3 py-2 text-[0.6875rem] text-muted">
+                            PDF preview is sandboxed. If your browser blocks the viewer, download the file instead.
+                          </p>
+                        </div>
                       ) : o.mime.startsWith('text/') ? (
-                        <iframe src={o.url} title={`Evidence ${item.name}`} className="h-[20rem] w-full" sandbox="" />
+                        <iframe src={o.url} title={`Evidence ${item.name}`} className="h-[20rem] w-full" sandbox="" referrerPolicy="no-referrer" />
                       ) : (
                         <p className="px-3 py-3 text-xs text-muted">
                           No preview for {o.mime || 'this file type'}.{' '}
-                          <a href={o.url} download={item.name} className="font-semibold text-brand-700 hover:underline">
-                            Download the file
-                          </a>
                         </p>
                       )}
                       <p className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-3 py-2 text-[0.6875rem] text-muted">
                         <span>Stored copy with identifying metadata removed where supported. Opening it is recorded in the Silent Audit.</span>
-                        <a href={o.url} target="_blank" rel="noopener noreferrer" className="font-semibold text-brand-700 hover:underline">
-                          Open in new tab
+                        <a href={o.url} download={item.name} className="font-semibold text-brand-700 hover:underline">
+                          Download
                         </a>
                       </p>
                     </div>
@@ -170,10 +217,15 @@ export function EvidenceIntegrityPanel({ evidence, complaintId }: EvidenceIntegr
                     {check.verified ? <CheckCircle2 className="mt-px h-4 w-4 shrink-0 animate-check" /> : <XCircle className="mt-px h-4 w-4 shrink-0" />}
                     <span>
                       {check.verified
-                        ? 'File hash matches and its audit entry verifies.'
+                        ? check.status === 'NOT_ANCHORED'
+                          ? 'Ciphertext fingerprint and local audit chain verify (NOT_ANCHORED: no independently verified blockchain anchor).'
+                          : check.status === 'PARTIAL'
+                            ? 'Ciphertext fingerprint verifies; some external checks could not be completed (PARTIAL).'
+                            : 'File hash matches and its audit entry verifies.'
                         : check.sha256Matches
-                          ? 'File hash matches, but its audit entry is not yet verified.'
+                          ? 'File hash matches, but its audit entry could not be fully verified.'
                           : 'The stored file does not match its recorded hash.'}
+                      {check.status && !check.demo ? ` Status: ${check.status}.` : ''}
                       {check.demo && ' (Demo data: no backend check was run.)'}
                     </span>
                   </p>

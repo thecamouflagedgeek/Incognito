@@ -47,7 +47,7 @@ def test_case_visibility_by_role(client, case):
     assert client.get(f"/hr/cases/{case_id}", headers=as_("usr_priya")).status_code == 403
     dto = client.get(f"/hr/cases/{case_id}", headers=as_("usr_sarah")).json()
     assert dto["category"] == "bullying_authority_abuse" and dto["committeeMemberIds"] == ["usr_marcus", "usr_david"]
-    assert dto["blockchainSealTx"].startswith("0x") and dto["zkpNullifierHash"]
+    assert dto["blockchainSealTx"] == "" and dto["zkpNullifierHash"]  # offline: no fake tx hash
 
 
 def test_inbox_round_trip_between_hr_and_reporter(client, case):
@@ -88,9 +88,9 @@ def test_challenge_rules_and_revocation(client, case):
     assert [m["member_id"] for m in phone["committee"]] == ["usr_david", "usr_priya"]
 
     types = [e["event_type"] for e in wait_verified(client, case_id, token)["events"]]
-    # decision, replacement, revocation, status change, then Marcus's denied access attempt is audited too
-    assert types[-5:] == ["challenge_decided", "member_replaced", "access_revoked", "status_changed",
-                          "access_revoked"]
+    # decision, replacement, revocation, key grant revocation, status change, then the denied attempt
+    assert types[-6:] == ["challenge_decided", "member_replaced", "access_revoked",
+                          "evidence_key_revoked", "status_changed", "access_revoked"]
 
 
 def test_witness_invite_masking_and_phone_response(client, case):
@@ -115,7 +115,8 @@ def test_audit_and_evidence_integrity(client, case):
     wait_verified(client, case_id, token)
     events = client.get("/hr/audit", headers=as_("usr_sarah"), params={"case_id": case_id}).json()
     assert events[0]["eventType"] == "complaint_sealed_zkp"
-    assert all(e["verificationStatus"] == "verified_commitment" and e["txHash"].startswith("0x") for e in events)
+    # Offline mode: locally verified commitment, no fabricated Polygon transaction.
+    assert all(e["verificationStatus"] == "pending_verification" and e["txHash"] == "" for e in events)
     ok = client.get(f"/hr/cases/{case_id}/evidence/{up['evidence_id']}/verify", headers=as_("usr_sarah")).json()
     assert ok["verified"] and ok["sha256Matches"]
 

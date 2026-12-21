@@ -44,9 +44,19 @@ class Report {
 }
 
 class EvidenceRef {
-  const EvidenceRef(this.id, this.name, this.mime, this.size, this.sha256);
+  const EvidenceRef(
+    this.id,
+    this.name,
+    this.mime,
+    this.size,
+    this.sha256, {
+    this.encrypted = false,
+    this.vaultVersion,
+  });
   final String id, name, mime, sha256;
   final int size;
+  final bool encrypted;
+  final int? vaultVersion;
   bool get isImage => mime == 'image/jpeg' || mime == 'image/png' || mime == 'image/webp' || mime == 'image/gif';
   bool get isText => mime.startsWith('text/');
   /// The backend removes identifying metadata from these types before storing them.

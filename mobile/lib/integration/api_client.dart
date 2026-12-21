@@ -97,6 +97,43 @@ class IncognitoApi {
       options: _bearer(token),
     ),
   );
+
+  /// Public keys of the recipients authorized for this case (Phase 04 vault).
+  Future<Json> vaultRecipientKeys(String caseId, String token) => _call(
+    () => _dio.get(
+      '/reports/${Uri.encodeComponent(caseId)}/vault-recipient-keys',
+      options: _bearer(token),
+    ),
+  );
+
+  /// Uploads client-encrypted evidence: JSON envelope metadata + raw ciphertext bytes only.
+  Future<Json> uploadVaultEvidence(
+    String caseId,
+    String token,
+    String envelopeJson,
+    List<int> ciphertext,
+    String name,
+  ) async => _call(
+    () async => _dio.post(
+      '/reports/${Uri.encodeComponent(caseId)}/evidence/vault',
+      data: FormData.fromMap({
+        'envelope': envelopeJson,
+        'file': MultipartFile.fromBytes(ciphertext, filename: 'ciphertext.bin'),
+      }),
+      options: _bearer(token),
+    ),
+  );
+
+  Future<Json> vaultEnvelope(
+    String caseId,
+    String token,
+    String evidenceId,
+  ) => _call(
+    () => _dio.get(
+      '/reports/${Uri.encodeComponent(caseId)}/evidence/${Uri.encodeComponent(evidenceId)}/vault',
+      options: _bearer(token),
+    ),
+  );
   Future<Json> challenge(
     String caseId,
     String token,

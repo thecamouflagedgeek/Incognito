@@ -6,7 +6,7 @@ import secrets
 from datetime import date, datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile, Response
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile, Response
 from pydantic import BaseModel, Field, ValidationError
 
 from app.chain.hashing import content_sha256
@@ -16,6 +16,7 @@ from app.chain.signals import challenge_scope_text
 from app.chain.zk_service import ProofRejected
 from app.core.supabase_repo import EVIDENCE_MAX_PLAINTEXT, STORAGE_MIME_TYPES, PersistenceError
 from app.stub import evidence_check, intelligence, persist
+from app.vault.envelope import KEY_WRAP_SCHEME
 from app.stub.store import COMMITTEE, DEFAULT_REPLACEMENT, STAFF, Case, ChallengeRec, Evidence, Invitation, \
     Message, StubStore, committee_entry, new_id, now, token_hash
 
@@ -131,7 +132,8 @@ def case_view(case: Case) -> dict:
         "created_at": case.created_at,
         "committee": case.committee,
         "evidence": [{"evidence_id": e.evidence_id, "name": e.name, "mime": e.mime, "size": e.size,
-                      "sha256": e.sha256} for e in case.evidence],
+                      "sha256": e.sha256, "encrypted": bool(e.encrypted),
+                      "vault_version": e.vault_version or None} for e in case.evidence],
         "challenges": [{"challenge_id": c.challenge_id, "member_id": c.member_id, "reason": c.reason,
                         "status": c.status, "proof_tx": c.proof_tx, "at": c.at} for c in case.challenges],
         "resolution": ({k: case.resolution[k] for k in ("outcome", "actions", "at")} if case.resolution else None),
@@ -191,6 +193,7 @@ def decide_challenge(request: Request, case: Case, ch: ChallengeRec, decision: s
         if replacement:
             audit.record(case.case_id, "member_replaced", {"old_member_id": old, "new_member_id": replacement})
         audit.record(case.case_id, "access_revoked", {"member_id": old})
+        audit.record(case.case_id, "evidence_key_revoked", {"member_id": old})
     return replacement is not None
 
 
@@ -252,6 +255,7 @@ def build_api_router() -> APIRouter:
                 "state_path": str(store.path) if store.is_durable else None,
             },
             "demo_permitted": getattr(request.app.state, "demo_permitted", False),
+            "vault": getattr(request.app.state, "vault_config", {}),
         }
 
     @r.get("/categories")
@@ -307,6 +311,9 @@ def build_api_router() -> APIRouter:
 
     @r.post("/reports/{case_id}/evidence", status_code=201)
     async def upload_evidence(request: Request, file: UploadFile = File(...), case: Case = Depends(case_access)):
+        if not getattr(request.app.state, "legacy_plaintext_evidence", False):
+            raise HTTPException(410, {"reason": "legacy_plaintext_evidence_disabled",
+                                      "message": "Plaintext evidence upload is disabled. Use the encrypted vault."})
         if len(case.evidence) >= MAX_EVIDENCE_FILES:
             raise HTTPException(413, {"reason": "too_many_files"})
         content = await file.read(MAX_EVIDENCE_BYTES + 1)
@@ -326,13 +333,12 @@ def build_api_router() -> APIRouter:
         sha = digest(cleaned)
         ev = Evidence(new_id("EVD"), check.name, check.mime, len(cleaned), sha,
                       base64.b64encode(cleaned).decode(), check.flags, digest(content), check.phash)
-        if store.supabase:
-            # The private bucket accepts these types up to 10 MB (stored encrypted); refuse early and say why.
-            if ev.mime not in STORAGE_MIME_TYPES:
-                raise HTTPException(415, {"reason": "unsupported_type",
-                                          "message": "Evidence must be a JPEG or PNG image, a PDF, or plain text."})
-            if ev.size > EVIDENCE_MAX_PLAINTEXT:
-                raise HTTPException(413, {"reason": "file_too_large"})
+        # Only allowlisted evidence types are accepted (and only up to the storage limit).
+        if ev.mime not in STORAGE_MIME_TYPES:
+            raise HTTPException(415, {"reason": "unsupported_type",
+                                      "message": "Evidence must be a JPEG or PNG image, a PDF, or plain text."})
+        if ev.size > EVIDENCE_MAX_PLAINTEXT:
+            raise HTTPException(413, {"reason": "file_too_large"})
         with store.lock, persist.write(request, case) as w:
             case.evidence.append(ev)
             _chain(request).audit.record(case.case_id, "evidence_sealed", {
@@ -349,9 +355,52 @@ def build_api_router() -> APIRouter:
         ev = next((e for e in case.evidence if e.evidence_id == evidence_id), None)
         if ev is None:
             raise HTTPException(404, {"reason": "evidence_not_found"})
+        if ev.encrypted:
+            raise HTTPException(409, {"reason": "encrypted_evidence",
+                                      "message": "Encrypted evidence must be decrypted client-side using the vault envelope."})
+        if not getattr(request.app.state, "legacy_plaintext_evidence", False):
+            raise HTTPException(410, {"reason": "legacy_plaintext_evidence_disabled",
+                                      "message": "Plaintext evidence retrieval is disabled."})
         return Response(_store(request).evidence_content(case.case_id, ev), media_type=ev.mime,
                         headers={"X-Content-SHA256": ev.sha256, "Cache-Control": "no-store",
                                  "Content-Disposition": "inline"})
+
+    # ---- encrypted evidence vault (Phase 04) -----------------------------------------------------
+    @r.get("/reports/{case_id}/vault-recipient-keys")
+    def vault_recipient_keys(request: Request, case: Case = Depends(case_access)):
+        vault = getattr(request.app.state, "vault", None)
+        if vault is None or getattr(vault, "config_error", None):
+            raise HTTPException(503, {"reason": "vault_unavailable", "message": "Evidence vault is not configured."})
+        keys = vault.public_keys_for_case(case)
+        if not keys:
+            raise HTTPException(503, {"reason": "recipient_keys_unavailable",
+                                      "message": "No investigator encryption keys are provisioned."})
+        return {"case_id": case.case_id, "format": KEY_WRAP_SCHEME, "recipients": keys}
+
+    @r.post("/reports/{case_id}/evidence/vault", status_code=201)
+    async def upload_vault_evidence(request: Request, envelope: str = Form(...),
+                                    file: UploadFile = File(...), case: Case = Depends(case_access)):
+        vault = getattr(request.app.state, "vault", None)
+        if vault is None or getattr(vault, "config_error", None):
+            raise HTTPException(503, {"reason": "vault_unavailable", "message": "Evidence vault is not configured."})
+        if len(case.evidence) >= MAX_EVIDENCE_FILES:
+            raise HTTPException(413, {"reason": "too_many_files"})
+        ciphertext = await file.read(MAX_EVIDENCE_BYTES + 1)
+        if len(ciphertext) > MAX_EVIDENCE_BYTES:
+            raise HTTPException(413, {"reason": "file_too_large"})
+        ev = vault.upload_encrypted(request, case, envelope, ciphertext)
+        return {"evidence_id": ev.evidence_id, "name": ev.name, "mime": ev.mime,
+                "size": ev.plaintext_size, "sha256": ev.sha256, "encrypted": True,
+                "vault_version": ev.vault_version,
+                "recipients": [g["recipient_id"] for g in ev.envelope["key_grants"]]}
+
+    @r.get("/reports/{case_id}/evidence/{evidence_id}/vault")
+    def reporter_vault_envelope(request: Request, evidence_id: str, case: Case = Depends(case_access)):
+        vault = getattr(request.app.state, "vault", None)
+        if vault is None or getattr(vault, "config_error", None):
+            raise HTTPException(503, {"reason": "vault_unavailable", "message": "Evidence vault is not configured."})
+        ev, ciphertext = vault.get_encrypted(case, evidence_id)
+        return vault.envelope_response(case, ev, ciphertext)
 
     @r.post("/reports/{case_id}/challenge", status_code=201)
     def challenge(request: Request, body: ChallengeIn, case: Case = Depends(case_access)):

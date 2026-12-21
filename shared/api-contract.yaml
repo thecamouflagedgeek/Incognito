@@ -371,6 +371,46 @@ paths:
             application/octet-stream:
               schema: {type: string, format: binary}
         '404': {description: 'case_not_found | evidence_not_found'}
+  /reports/{case_id}/vault-recipient-keys:
+    parameters: [{name: case_id, in: path, required: true, schema: {type: string}}]
+    get:
+      summary: Public encryption keys of the recipients authorized for this case (Phase 04 vault)
+      security: [{caseToken: []}]
+      responses:
+        '200': {description: OK}
+        '503': {description: 'vault_unavailable | recipient_keys_unavailable'}
+  /reports/{case_id}/evidence/vault:
+    parameters: [{name: case_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: Upload client-encrypted evidence (AES-256-GCM ciphertext + key-grant envelope)
+      security: [{caseToken: []}]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [envelope, file]
+              properties:
+                envelope: {type: string, description: Versioned JSON envelope (incognito.evidence.vault v1)}
+                file: {type: string, format: binary, description: Raw ciphertext bytes}
+      responses:
+        '201': {description: Encrypted evidence stored}
+        '413': {description: too_many_files | file_too_large}
+        '415': {description: unsupported_type}
+        '422': {description: 'invalid_envelope | unsupported_version | case_mismatch | unknown_recipient | ciphertext_hash_mismatch'}
+        '503': {description: vault_unavailable | vault_storage_unavailable}
+  /reports/{case_id}/evidence/{evidence_id}/vault:
+    parameters:
+      - {name: case_id, in: path, required: true, schema: {type: string}}
+      - {name: evidence_id, in: path, required: true, schema: {type: string}}
+    get:
+      summary: The reporter's own encrypted evidence envelope and ciphertext (no server-side decryption)
+      security: [{caseToken: []}]
+      responses:
+        '200': {description: Envelope + base64 ciphertext}
+        '404': {description: 'case_not_found | evidence_not_found'}
+
   /reports/{case_id}/challenge:
     parameters: [{name: case_id, in: path, required: true, schema: {type: string}}]
     post:

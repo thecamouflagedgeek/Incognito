@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -6,6 +7,7 @@ import 'package:intl/intl.dart';
 import '../data/repository.dart';
 import '../features/story/story_state.dart';
 import 'api_client.dart';
+import 'evidence_vault.dart';
 import 'reporter_zk.dart';
 import 'secret_store.dart';
 
@@ -61,6 +63,50 @@ final _verifyStates = {
   'anchor_mismatch': 'Verification failed: does not match $_chainName',
 };
 
+/// Validates evidence type from its bytes and extension. Never trusts a client-supplied MIME type:
+/// the declared type is derived from the actual content signature and must match the extension.
+String detectEvidenceMime(Uint8List bytes, String name) {
+  final lower = name.toLowerCase();
+  final ext = lower.contains('.') ? lower.split('.').last : '';
+  String? sniffed;
+  if (bytes.length >= 3 &&
+      bytes[0] == 0xFF &&
+      bytes[1] == 0xD8 &&
+      bytes[2] == 0xFF) {
+    sniffed = 'image/jpeg';
+  } else if (bytes.length >= 8 &&
+      bytes[0] == 0x89 &&
+      bytes[1] == 0x50 &&
+      bytes[2] == 0x4E &&
+      bytes[3] == 0x47 &&
+      bytes[4] == 0x0D &&
+      bytes[5] == 0x0A &&
+      bytes[6] == 0x1A &&
+      bytes[7] == 0x0A) {
+    sniffed = 'image/png';
+  } else if (bytes.length >= 5 &&
+      String.fromCharCodes(bytes.sublist(0, 5)) == '%PDF-') {
+    sniffed = 'application/pdf';
+  } else if (bytes.isNotEmpty) {
+    try {
+      utf8.decode(bytes);
+      if (!bytes.contains(0)) sniffed = 'text/plain';
+    } on FormatException {
+      sniffed = null;
+    }
+  }
+  const allowedExt = {
+    'image/jpeg': ['jpg', 'jpeg'],
+    'image/png': ['png'],
+    'application/pdf': ['pdf'],
+    'text/plain': ['txt'],
+  };
+  if (sniffed == null || !(allowedExt[sniffed]?.contains(ext) ?? false)) {
+    throw ApiFailure('unsupported_type');
+  }
+  return sniffed;
+}
+
 /// EmployeeRepository over shared/api-contract.yaml. Drop-in for DemoRepository; see [liveRepositoryProvider].
 class LiveRepository implements EmployeeRepository, StoryReportRepository {
   LiveRepository(this._api, this._zk, this._vault);
@@ -68,6 +114,8 @@ class LiveRepository implements EmployeeRepository, StoryReportRepository {
   final ReporterZk _zk;
   final CaseVault _vault;
   final _committees = <String, List<Json>>{};
+  // Pinned recipient key ids/versions seen this session: rejects unauthenticated replacement/rollback.
+  final Map<String, VaultKeyPin> _recipientKeyPins = {};
 
   Future<String> _token(String caseId) async {
     final token = await _vault.token(caseId);
@@ -100,6 +148,8 @@ class LiveRepository implements EmployeeRepository, StoryReportRepository {
             e['mime'] as String,
             (e['size'] as num).toInt(),
             e['sha256'] as String,
+            encrypted: e['encrypted'] as bool? ?? false,
+            vaultVersion: e['vault_version'] as int?,
           ),
       ],
       suggestedCategories: List<String>.from(view['categories'] as List),
@@ -171,9 +221,42 @@ class LiveRepository implements EmployeeRepository, StoryReportRepository {
     final caseId = created['case_id'] as String,
         token = created['case_token'] as String;
     await _vault.add(caseId, token);
-    for (final f in files) {
-      if (File(f.path).existsSync()) {
-        await _api.uploadEvidence(caseId, token, f.path, f.name);
+    if (files.isNotEmpty) {
+      // Encrypt each evidence file on this device before any bytes leave it.
+      final keyResponse = await _api.vaultRecipientKeys(caseId, token);
+      final verified = await EvidenceVault.verifyRecipients(
+        keyResponse,
+        authorityPublicKey: EvidenceVault.pinnedAuthorityPublicKey,
+        expectedAuthorityKeyId: EvidenceVault.pinnedAuthorityKeyId.isEmpty
+            ? null
+            : EvidenceVault.pinnedAuthorityKeyId,
+        pins: _recipientKeyPins,
+      );
+      final recipients = verified.recipients;
+      if (recipients.isEmpty) {
+        throw ApiFailure('recipient_keys_unavailable');
+      }
+      _recipientKeyPins.addAll(verified.pins);
+      for (final f in files) {
+        final file = File(f.path);
+        if (!file.existsSync()) continue;
+        final plaintext = await file.readAsBytes();
+        final mime = detectEvidenceMime(plaintext, f.name);
+        final encrypted = await EvidenceVault.encryptEvidence(
+          plaintext: plaintext,
+          caseId: caseId,
+          mime: mime,
+          recipients: recipients,
+          displayName: f.name,
+          evidenceId: EvidenceVault.newEvidenceId(),
+        );
+        await _api.uploadVaultEvidence(
+          caseId,
+          token,
+          jsonEncode(encrypted.envelope),
+          encrypted.ciphertext,
+          'ciphertext.bin',
+        );
       }
     }
     return _load(caseId, token);

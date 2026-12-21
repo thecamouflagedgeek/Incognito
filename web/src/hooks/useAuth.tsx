@@ -24,15 +24,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     ApiService.setUser(currentUser);
   }, [currentUser]);
 
+  // Session termination / tab close: clear browser vault keys and revoke decrypted Blob URLs.
+  useEffect(() => {
+    const clear = () => ApiService.endSession();
+    window.addEventListener('pagehide', clear);
+    window.addEventListener('beforeunload', clear);
+    return () => {
+      window.removeEventListener('pagehide', clear);
+      window.removeEventListener('beforeunload', clear);
+      clear();
+    };
+  }, []);
+
   const switchUser = (userId: string) => {
     const selected = DEMO_USERS.find(u => u.id === userId);
     if (selected) {
+      // Persona switch clears the previous user's vault keys and decrypted evidence URLs.
+      if (selected.id !== currentUser.id) ApiService.clearVaultSecrets();
       setCurrentUser(selected);
       ApiService.setUser(selected);
     }
   };
 
   const resetDemoState = () => {
+    ApiService.clearVaultSecrets();
     ApiService.resetDemoState();
     // Default back to Sarah Jenkins
     setCurrentUser(DEMO_USERS[0]);

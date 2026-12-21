@@ -94,6 +94,16 @@ class Evidence:
     flags: list[dict] = field(default_factory=list)
     original_sha256: str = ""
     phash: str = ""  # image difference hash, for near-duplicates across cases
+    # Encrypted evidence vault (Phase 04). For vault evidence, sha256 is over the exact stored ciphertext
+    # bytes and content_b64 is empty; the ciphertext lives in private VaultStorage.
+    encrypted: bool = False
+    envelope: dict | None = None
+    vault_version: int = 0
+    ciphertext_size: int = 0
+    plaintext_size: int = 0
+    plaintext_sha256: str = ""
+    # Explicit evidence lifecycle: pending (staging, not exposed) -> committed (persisted + audited).
+    lifecycle: str = "committed"
 
 
 @dataclass
@@ -166,6 +176,7 @@ class StubStore:
         self._extensions: dict[str, tuple] = {}
         self._pending_ext: dict[str, str] = {}
         self.supabase = supabase
+        self.vault_storage = None  # set by the app once vault configuration is resolved
         # Fault isolation. problems: records/tables that could not be loaded (each disables only itself).
         # persistence_down: the database cannot take writes; every write is refused with 503 while reads, enrolment
         # and proofs keep working.
@@ -365,6 +376,19 @@ class StubStore:
     def _case_from_row(self, r: dict, state) -> None:
         cid = r["case_id"]
         names = r.get("evidence_names") or {}
+        rebuilt: list[Evidence] = []
+        for row_ev in state.evidence.get(cid, []):
+            try:
+                ev = self._evidence_from_row(row_ev, names.get(row_ev["evidence_id"]))
+            except Exception:
+                self.persistence_problems.append(
+                    f"evidence_items: record {row_ev.get('evidence_id')} could not be rebuilt and was skipped")
+                continue
+            if ev is None:
+                self.persistence_problems.append(
+                    f"evidence_items: incomplete staged evidence {row_ev['evidence_id']} is not exposed")
+                continue
+            rebuilt.append(ev)
         self.cases[cid] = Case(
             case_id=cid, token_hash=r["token_hash"], raw_payload=r["raw_payload"], status=r["status"],
             created_at=r["created_at"], committee=[committee_entry(m) for m in r["committee"] if m in STAFF],
@@ -373,20 +397,48 @@ class StubStore:
             integrity_flags=list(r["integrity_flags"]), subject_ref=r["subject_ref"],
             fingerprint=r["fingerprint"], resolution=r["resolution"], reflection=r["reflection"],
             # File content stays in private storage until needed (verification, viewing).
-            evidence=[Evidence(e["evidence_id"], names.get(e["evidence_id"], e["evidence_id"]), e["mime"],
-                               e["size"], e["sha256"], "") for e in state.evidence.get(cid, [])],
+            evidence=rebuilt,
             challenges=[ChallengeRec(**ch) for ch in state.challenges.get(cid, [])],
             messages=[Message(m["message_id"], m["sender"], m["text"], m["at"])
                       for m in state.messages.get(cid, [])],
         )
 
+    @staticmethod
+    def _evidence_from_row(e: dict, meta) -> "Evidence | None":
+        if isinstance(meta, dict):
+            if meta.get("lifecycle", "committed") != "committed":
+                return None  # incomplete staged write: never exposed as submitted evidence
+            name = meta.get("name") or e["evidence_id"]
+            env = meta.get("vault") if isinstance(meta.get("vault"), dict) else None
+            return Evidence(e["evidence_id"], name, e["mime"], e["size"], e["sha256"], "",
+                            encrypted=bool(meta.get("encrypted") or env), envelope=env,
+                            vault_version=int(meta.get("vault_version") or 0),
+                            ciphertext_size=int(meta.get("ciphertext_size") or 0),
+                            plaintext_size=int(e["size"]),
+                            plaintext_sha256=str(meta.get("plaintext_sha256") or ""),
+                            lifecycle=str(meta.get("lifecycle") or "committed"))
+        return Evidence(e["evidence_id"], meta or e["evidence_id"], e["mime"], e["size"],
+                        e["sha256"], "")
+
     def evidence_content(self, case_id: str, ev: "Evidence") -> bytes:
-        """The stored (cleaned) evidence bytes: in memory, or fetched from private storage and decrypted."""
+        """The stored legacy plaintext-restored copy. Never called for vault-encrypted evidence."""
+        if ev.encrypted:
+            raise ValueError("encrypted evidence has no server-side plaintext")
         if ev.content_b64:
             return base64.b64decode(ev.content_b64)
         if self.supabase:
             return self.supabase.evidence_content(case_id, ev.evidence_id)
         return b""
+
+    def vault_ciphertext(self, case_id: str, ev: "Evidence") -> bytes:
+        """Exact stored ciphertext bytes for encrypted vault evidence."""
+        if not ev.encrypted:
+            return self.evidence_content(case_id, ev)
+        if self.vault_storage is not None:
+            return self.vault_storage.get(case_id, ev.evidence_id)
+        if self.supabase:
+            return self.supabase.vault_object(case_id, ev.evidence_id)
+        raise RuntimeError("vault storage is not configured")
 
     # Sensitive fields are encrypted in the state file and plaintext only in memory.
     def _enc(self, value: str, case_id: str, name: str) -> str:
@@ -441,7 +493,7 @@ class StubStore:
         if ev is None:
             return None
         try:
-            return self.evidence_content(case_id, ev)
+            return self.vault_ciphertext(case_id, ev)
         except Exception:
             return None  # unreadable storage shows as a verification failure, never as a pass
 

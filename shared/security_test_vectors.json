@@ -1,0 +1,216 @@
+{
+  "authority_key_id": "registry-authority-vector-1",
+  "authority_public_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=\n-----END PUBLIC KEY-----\n",
+  "authority_public_b64url": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+  "authority_private_pem": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f\n-----END PRIVATE KEY-----\n",
+  "recipient": {
+    "recipient_id": "usr_elena",
+    "key_id": "recipient-usr_elena-1",
+    "key_version": 1,
+    "private_key_b64url": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+    "public_key_b64url": "NYBy1jZYgNGu6jKa35EhODhR7SGijjt16WXQ0s0WYlQ",
+    "certificate": {
+      "v": 1,
+      "authority_key_id": "registry-authority-vector-1",
+      "recipient_id": "usr_elena",
+      "key_id": "recipient-usr_elena-1",
+      "key_version": 1,
+      "algorithm": "X25519",
+      "public_key": "NYBy1jZYgNGu6jKa35EhODhR7SGijjt16WXQ0s0WYlQ",
+      "status": "active",
+      "not_before": "2026-12-20T15:07:07+00:00",
+      "not_after": "2027-12-21T15:07:07+00:00",
+      "issued_at": "2026-12-21T15:07:07+00:00",
+      "rotated_from": "",
+      "signature": "lm6isyIaqFjyil_uzBcbKlFaS87dtrKvN3RkrPPK0355DiAMbjOAq74FAiKQmnqyEyS_KAmIkQIEQ3w-DRLdBw"
+    }
+  },
+  "certificates": {
+    "valid": {
+      "v": 1,
+      "authority_key_id": "registry-authority-vector-1",
+      "recipient_id": "usr_elena",
+      "key_id": "recipient-usr_elena-1",
+      "key_version": 1,
+      "algorithm": "X25519",
+      "public_key": "NYBy1jZYgNGu6jKa35EhODhR7SGijjt16WXQ0s0WYlQ",
+      "status": "active",
+      "not_before": "2026-12-20T15:07:07+00:00",
+      "not_after": "2027-12-21T15:07:07+00:00",
+      "issued_at": "2026-12-21T15:07:07+00:00",
+      "rotated_from": "",
+      "signature": "lm6isyIaqFjyil_uzBcbKlFaS87dtrKvN3RkrPPK0355DiAMbjOAq74FAiKQmnqyEyS_KAmIkQIEQ3w-DRLdBw"
+    },
+    "expired": {
+      "v": 1,
+      "authority_key_id": "registry-authority-vector-1",
+      "recipient_id": "usr_elena",
+      "key_id": "recipient-usr_elena-1",
+      "key_version": 1,
+      "algorithm": "X25519",
+      "public_key": "NYBy1jZYgNGu6jKa35EhODhR7SGijjt16WXQ0s0WYlQ",
+      "status": "active",
+      "not_before": "2026-11-21T15:07:07+00:00",
+      "not_after": "2026-12-20T15:07:07+00:00",
+      "issued_at": "2026-12-21T15:07:07+00:00",
+      "rotated_from": "",
+      "signature": "QMW45NOjFXha3AykAA0ieLL6FeT4ClgicqbZG1MSFzeAm6ncOF3lCxCpjcc0vapgsypQkXq35GsAluebX3uVCg"
+    },
+    "revoked": {
+      "v": 1,
+      "authority_key_id": "registry-authority-vector-1",
+      "recipient_id": "usr_elena",
+      "key_id": "recipient-usr_elena-1",
+      "key_version": 1,
+      "algorithm": "X25519",
+      "public_key": "NYBy1jZYgNGu6jKa35EhODhR7SGijjt16WXQ0s0WYlQ",
+      "status": "revoked",
+      "not_before": "2026-12-20T15:07:07+00:00",
+      "not_after": "2027-12-21T15:07:07+00:00",
+      "issued_at": "2026-12-21T15:07:07+00:00",
+      "rotated_from": "",
+      "signature": "1yLd_OmZfO0totn6CE3-DNMqPgxtHeChbI0Gg3OuN_ohvUvYPf3fNumhJ3vxKEnpNIhxpLxgCAvYAy6J6FXpCg"
+    },
+    "rotated_v2": {
+      "v": 1,
+      "authority_key_id": "registry-authority-vector-1",
+      "recipient_id": "usr_elena",
+      "key_id": "recipient-usr_elena-2",
+      "key_version": 2,
+      "algorithm": "X25519",
+      "public_key": "NYBy1jZYgNGu6jKa35EhODhR7SGijjt16WXQ0s0WYlQ",
+      "status": "active",
+      "not_before": "2026-12-20T15:07:07+00:00",
+      "not_after": "2027-12-21T15:07:07+00:00",
+      "issued_at": "2026-12-21T15:07:07+00:00",
+      "rotated_from": "recipient-usr_elena-1",
+      "signature": "81GpDaSugvoYbjzTnYgtm8DAs13FTt2yI4Jz2OmSl9lcEvvomIHNECAu1sTBsxHOqO3OHCgJSg-5fOtbuOMXCA"
+    },
+    "rogue_v2": {
+      "v": 1,
+      "authority_key_id": "registry-authority-vector-1",
+      "recipient_id": "usr_elena",
+      "key_id": "recipient-usr_elena-2",
+      "key_version": 2,
+      "algorithm": "X25519",
+      "public_key": "NYBy1jZYgNGu6jKa35EhODhR7SGijjt16WXQ0s0WYlQ",
+      "status": "active",
+      "not_before": "2026-12-20T15:07:07+00:00",
+      "not_after": "2027-12-21T15:07:07+00:00",
+      "issued_at": "2026-12-21T15:07:07+00:00",
+      "rotated_from": "",
+      "signature": "KAJlYEEmOXfbsly_LTtgVN-tLNUzPHOZFdltsHpb_-suXqkUw_Ej_uJdkO21SHNLd5AhKCR4OdoJHX2-YEmODg"
+    },
+    "attacker_signed": {
+      "v": 1,
+      "authority_key_id": "registry-authority-vector-1",
+      "recipient_id": "usr_elena",
+      "key_id": "recipient-usr_elena-1",
+      "key_version": 1,
+      "algorithm": "X25519",
+      "public_key": "Z13VdO13iTELPS52gfN5C0ZsdzsVIf7PNld5WDcepS8",
+      "status": "active",
+      "not_before": "2026-12-20T15:07:07+00:00",
+      "not_after": "2027-12-21T15:07:07+00:00",
+      "issued_at": "2026-12-21T15:07:07+00:00",
+      "rotated_from": "",
+      "signature": "kOsBQCqjykPPUA3HQNDnl-yDgjE2BR20inxL8TNvGBKd9dP9U2jYz90ABU48l8rwRrr1ErupLwFqSUiYeJEvBA"
+    }
+  },
+  "attacker_public_key_b64url": "Z13VdO13iTELPS52gfN5C0ZsdzsVIf7PNld5WDcepS8",
+  "plaintext_b64": "Y3Jvc3MtcGxhdGZvcm0gY3J5cHRvIHZlY3RvcjogY29uZmlkZW50aWFsIGV2aWRlbmNlIDIwMjY=",
+  "python_v2": {
+    "case_id": "INC-VECTOR-1",
+    "evidence_id": "EVD-VECTOR01",
+    "envelope": {
+      "format": "incognito.evidence.vault",
+      "version": 2,
+      "algorithm": "AES-256-GCM",
+      "object_id": "b93820c926209f43a3c403ad1fa1fe8d",
+      "case_id": "INC-VECTOR-1",
+      "evidence_id": "EVD-VECTOR01",
+      "mime": "text/plain",
+      "plaintext_size": 56,
+      "plaintext_commitment": "be26982d6453d3747fa64d562ed9e844d49190cff119e5c6bcfc6c78249f1c5f",
+      "nonce": "glO-abCqQYR9zPi8",
+      "key_id": "dek-b291342d42a752dc",
+      "key_grants": [
+        {
+          "recipient_id": "usr_elena",
+          "key_id": "recipient-usr_elena-1",
+          "key_version": 1,
+          "scheme": "X25519-HKDF-SHA256-AES-256-GCM",
+          "ephemeral_public_key": "gg13WFHQsWCGSmFnI04iVZtMH9FduB0wNpH_Ic0nXQM",
+          "nonce": "o_NsLtt--xmiOskS",
+          "wrapped_key": "jkPMl7OhXCJ1LFyNRKyQiwtxwsjDZIwGHWU1g9jBvSA8_SLCCiBgqfFZSozY0dc-"
+        }
+      ],
+      "ciphertext_sha256": "bbe52817e0a05684fd4d57b5958db4b96b760cac76e8988f673bbe20c6930071",
+      "ciphertext_length": 72,
+      "display_name": "vector.txt"
+    },
+    "ciphertext_b64": "XBTgVvwHYSPvd35B2b4/iA600H1vuZVaXwjsbheUrDjMkGhHiMUh3rWTrhV0m+Qe9FB6hwoGHETaNsS+Grg1qMfNG1Ei21vK"
+  },
+  "python_v1": {
+    "case_id": "INC-VECTOR-1",
+    "envelope": {
+      "format": "incognito.evidence.vault",
+      "version": 1,
+      "algorithm": "AES-256-GCM",
+      "object_id": "03432fdf10032d073cd91b979bd3f460",
+      "case_id": "INC-VECTOR-1",
+      "mime": "text/plain",
+      "plaintext_size": 56,
+      "plaintext_sha256": "2a3aee1c5b2d92ea701804ec2ac5d11cc8d73e071062734431d7970d072430b5",
+      "nonce": "4JOJso_YFAnvHS2z",
+      "key_id": "dek-6b8d33d72ff293ed",
+      "key_grants": [
+        {
+          "recipient_id": "usr_elena",
+          "key_id": "recipient-usr_elena-1",
+          "scheme": "X25519-HKDF-SHA256-AES-256-GCM",
+          "ephemeral_public_key": "HQnAULbc8DgjQ2hc0dYMnRUAIRySqSu9UYRD2hmxD3s",
+          "nonce": "XJ1OLbooZaUGn7NJ",
+          "wrapped_key": "M6DBTNYCbA3Bwqil-Bl8ir-_UGh0TontwYcHNTTHRX6cUUyHuBklej1Z-FQVrYd5"
+        }
+      ],
+      "ciphertext_sha256": "607a03b96c5394c75b800a4de31f9ca49a5462d07eae904bceeebaef910344c2",
+      "ciphertext_length": 72,
+      "display_name": "vector.txt"
+    },
+    "ciphertext_b64": "ZbS91upp7JMRsEM65PmQ0n8SBgDRbBxr2mRIrYvIhv76ukqpYdZeBcqbzfHFUcn6huVN0kPDmyIr4n1CKrm4MjWIuH/r3MQS"
+  },
+  "dart_v2": {
+    "case_id": "INC-DART-1",
+    "evidence_id": "EVD-DART0001",
+    "envelope": {
+      "format": "incognito.evidence.vault",
+      "version": 2,
+      "algorithm": "AES-256-GCM",
+      "object_id": "276ac3d4c3f6c47e9ffb46654bcb06e9",
+      "case_id": "INC-DART-1",
+      "evidence_id": "EVD-DART0001",
+      "mime": "text/plain",
+      "plaintext_size": 56,
+      "plaintext_commitment": "d1a59c3005692b3e7861412361048e469bbacd99df40505fea356cef88e3e09e",
+      "nonce": "MTezInLmJ0qf2SRL",
+      "key_id": "dek-50939172bbf831a8",
+      "key_grants": [
+        {
+          "recipient_id": "usr_elena",
+          "key_id": "recipient-usr_elena-1",
+          "key_version": 1,
+          "scheme": "X25519-HKDF-SHA256-AES-256-GCM",
+          "ephemeral_public_key": "gkEdO8k8dDsP4mHq3eQUzYwymLuDGfqV11rCAaSgFSo",
+          "nonce": "Pi8a7_rR7eMPvN3h",
+          "wrapped_key": "YysbWElqAZQP4Tif7hm-IgHyHZm61MFo9GL4fABfeemhj6j5vqjHrdPrXKpYnWAm"
+        }
+      ],
+      "ciphertext_sha256": "cf81e023000c64bd3a145719406402a5b266c5e1b1fa22e977e4ffc388ae17e8",
+      "ciphertext_length": 72,
+      "display_name": "dart-vector.txt"
+    },
+    "ciphertext_b64": "NmKtiSDUruCw2n6xnTOaqqzcJK3qFTCC+duIy1qNTzNPrpCWZVwcX4xyBheSSF7cBu7AR423GJlTEqtvugDxI0N/B7ciIIQI"
+  },
+  "_comment": "SYNTHETIC TEST-ONLY CRYPTOGRAPHY VECTORS. Keys are deterministic development/test fixtures, not credentials, and must never be used for real evidence or production systems."
+}

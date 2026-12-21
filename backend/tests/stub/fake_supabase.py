@@ -8,13 +8,14 @@ repository only uses canonical names and allowed values; they do not prove anyth
 from __future__ import annotations
 
 import copy
+import threading
 from dataclasses import dataclass
 
 COLUMNS = {
     "reports": {"id", "public_reference", "category", "summary_ciphertext", "description_ciphertext", "severity",
                 "status", "created_at", "updated_at"},
-    "evidence_items": {"id", "report_id", "storage_object_path", "sha256_hex", "mime_type", "size_bytes",
-                       "created_at"},
+    "evidence_items": {"id", "report_id", "evidence_id", "storage_object_path", "sha256_hex", "mime_type",
+                       "size_bytes", "created_at"},
     "committee_challenges": {"id", "report_id", "committee_member_ref", "reason_ciphertext", "status",
                              "decision_note_ciphertext", "created_at", "decided_at"},
     "witness_invitations": {"id", "report_id", "invitation_token_hash", "witness_contact_ciphertext", "status",
@@ -26,6 +27,9 @@ COLUMNS = {
                               "review_status", "created_at"},
     # proposed in migrations/0051_report_workflow.sql
     "report_workflow": {"report_id", "lifecycle_stage", "token_hash", "state_ciphertext", "updated_at"},
+    # additive in migrations/0060_audit_checkpoints.sql
+    "audit_checkpoints": {"id", "case_id", "seq", "head", "key_id", "algorithm", "version", "created_at",
+                          "checkpoint_sha256", "signature"},
 }
 CHECKS = {
     ("reports", "severity"): {"low", "medium", "high", "critical"},
@@ -39,7 +43,7 @@ CHECKS = {
 }
 NOT_NULL = {"reports": {"public_reference", "category", "description_ciphertext", "severity", "status"},
             "committee_challenges": {"committee_member_ref", "reason_ciphertext", "status"}}
-UNIQUE = {"reports": [("id",), ("public_reference",)], "evidence_items": [("id",)],
+UNIQUE = {"reports": [("id",), ("public_reference",)], "evidence_items": [("id",), ("report_id", "evidence_id")],
           "committee_challenges": [("id",)], "witness_invitations": [("id",), ("invitation_token_hash",)],
           "investigation_messages": [("id",)], "incident_correlations": [("report_id_a", "report_id_b")],
           "report_workflow": [("report_id",)]}
@@ -83,6 +87,10 @@ class Query:
         self.op, self.payload = "update", values
         return self
 
+    def delete(self):
+        self.op = "delete"
+        return self
+
     def eq(self, col, val):
         self.filters.append((col, val))
         return self
@@ -119,6 +127,11 @@ class Bucket:
     def download(self, path):
         return self.db.objects[(self.name, path)]
 
+    def remove(self, paths):
+        for path in paths or []:
+            self.db.objects.pop((self.name, path), None)
+        return []
+
 
 class Storage:
     def __init__(self, db):
@@ -128,6 +141,14 @@ class Storage:
         return Bucket(self.db, name)
 
 
+class RpcQuery:
+    def __init__(self, db: "FakeSupabase", name: str, params: dict):
+        self.db, self.name, self.params = db, name, params or {}
+
+    def execute(self):
+        return Result(self.db._rpc(self.name, self.params))
+
+
 class FakeSupabase:
     def __init__(self):
         self.rows: dict[str, list[dict]] = {t: [] for t in COLUMNS}
@@ -135,11 +156,52 @@ class FakeSupabase:
         self.fail_on: set[str] = set()
         self.storage = Storage(self)
         self._serial = 0
+        self._lock = threading.RLock()
 
     def table(self, name):
         if name not in COLUMNS:
             raise DbError(f'relation "{name}" does not exist')
         return Query(self, name)
+
+    def rpc(self, name, params=None):
+        return RpcQuery(self, name, params or {})
+
+    def _rpc(self, name: str, params: dict):
+        with self._lock:
+            if name != "append_audit_event_guarded":
+                raise DbError(f"function {name} does not exist")
+            if "audit_events" in self.fail_on:
+                raise DbError("audit_events unavailable")
+            report_id = params["p_report_id"]
+            metadata = copy.deepcopy(params["p_metadata"])
+            expected_seq = int(params["p_expected_seq"])
+            expected_prev = params["p_expected_prev"]
+            if int(metadata.get("seq", -1)) != expected_seq:
+                return [False]
+            chain_rows = [r for r in self.rows["audit_events"]
+                          if r.get("report_id") == report_id and r.get("event_type") != "chain_anchor"]
+            chain_rows.sort(key=lambda r: int((r.get("metadata") or {}).get("seq") or 0))
+            if chain_rows:
+                last = chain_rows[-1]
+                current_seq = int((last.get("metadata") or {}).get("seq") or 0)
+                current_hash = last.get("event_hash")
+            else:
+                current_seq, current_hash = 0, "0x" + "00" * 32
+            if current_seq != expected_seq - 1 or current_hash != expected_prev:
+                return [False]
+            self._serial += 1
+            row = {
+                "id": self._serial, "report_id": report_id, "event_type": params["p_event_type"],
+                "actor_role": params.get("p_actor_role", "system"), "metadata": metadata,
+                "previous_hash": params["p_previous_hash"], "event_hash": params["p_event_hash"],
+                "blockchain_tx_hash": params.get("p_blockchain_tx_hash"),
+                "created_at": f"2026-10-11T00:00:{self._serial % 60:02d}+00:00",
+            }
+            self._check_row("audit_events", row)
+            if self._conflicts("audit_events", row)[0] is not None:
+                raise DbError("duplicate key value violates unique constraint on audit_events")
+            self.rows["audit_events"].append(row)
+            return [True]
 
     # ---- enforcement ----------------------------------------------------------------------------------------------
 
@@ -169,6 +231,10 @@ class FakeSupabase:
         return None, None
 
     def _execute(self, q: Query):
+        with self._lock:
+            return self._execute_locked(q)
+
+    def _execute_locked(self, q: Query):
         if q.table in self.fail_on:
             raise DbError(f"{q.table} unavailable")
         rows = self.rows[q.table]
@@ -181,6 +247,12 @@ class FakeSupabase:
         if q.op == "insert":
             row = dict(q.payload)
             self._check_row(q.table, row)
+            if q.table == "audit_events" and row.get("event_type") != "chain_anchor":
+                seq = int((row.get("metadata") or {}).get("seq") or 0)
+                if any(r.get("report_id") == row.get("report_id") and r.get("event_type") != "chain_anchor"
+                       and int((r.get("metadata") or {}).get("seq") or 0) == seq
+                       for r in rows):
+                    raise DbError("duplicate key value violates unique constraint on audit_events(report_id, seq)")
             existing, keys = self._conflicts(q.table, row)
             if existing is not None:
                 raise DbError(f"duplicate key value violates unique constraint on {q.table}{keys}")
@@ -190,6 +262,12 @@ class FakeSupabase:
             row.setdefault("created_at", f"2026-10-11T00:00:{self._serial % 60:02d}+00:00")
             rows.append(row)
             return [copy.deepcopy(row)]
+        if q.op == "delete":
+            if q.table == "audit_events":
+                raise DbError("permission denied for DELETE on audit_events")
+            removed = [r for r in match]
+            self.rows[q.table] = [r for r in rows if not any(r is x for x in removed)]
+            return [copy.deepcopy(r) for r in removed]
         if q.op == "upsert":
             row = dict(q.payload)
             self._check_row(q.table, row)

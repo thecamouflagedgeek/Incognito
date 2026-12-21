@@ -28,7 +28,8 @@ class _Revert(Exception):
 
 class OfflineSemaphore:
     """CHAIN_MODE=offline: accepts any well-formed proof (no cryptography) but keeps nullifier and duplicate-member
-    semantics, so the app's UI flows and error handling can be built without the Flutter SDK or a chain."""
+    semantics, so the app's UI flows and error handling can be built without the Flutter SDK or a chain.
+    It never invents transaction hashes: offline proofs are not on-chain transactions."""
 
     def __init__(self):
         self.members: list[int] = []
@@ -39,7 +40,7 @@ class OfflineSemaphore:
             raise _Revert("LeafAlreadyExists()")
         self.members.append(commitment)
         return AddedMember(index=len(self.members) - 1, commitment=commitment,
-                           root=self.root(group_id), tx_hash="0x" + secrets.token_hex(32))
+                           root=self.root(group_id), tx_hash="")
 
     def root(self, group_id):
         return len(self.members)
@@ -51,7 +52,7 @@ class OfflineSemaphore:
         if proof.nullifier in self.used:
             raise _Revert("Semaphore__YouAreUsingTheSameNullifierTwice()")
         self.used.add(proof.nullifier)
-        return "0x" + secrets.token_hex(32)
+        return ""
 
 
 class OfflineRegistry:
@@ -60,7 +61,8 @@ class OfflineRegistry:
 
     def anchor(self, case_key_hex, seq, head_hex):
         self.store.setdefault(case_key_hex, []).append(OnchainAnchor(seq=seq, head=head_hex, timestamp=0))
-        return AnchorTx(tx_hash="0x" + secrets.token_hex(32), block_number=0)
+        # No simulated transaction hash is invented for the offline test chain.
+        return AnchorTx(tx_hash="", block_number=0)
 
     def anchors(self, case_key_hex):
         return list(self.store.get(case_key_hex, []))
@@ -156,10 +158,12 @@ def build_stub_services(settings: ChainSettings, store: StubStore, offline: bool
         group_id = settings.group_id
     loaders = {"complaint_submitted": store.complaint_bytes, "evidence_sealed": store.evidence_bytes,
                "inbox_message": store.message_bytes}
+    anchoring_mode = "offline" if offline else "live"
     return ChainServices(
         zk=ZkService(semaphore, zk_repo, group_id),
         audit=AuditLog(audit_repo),
-        verifier=CaseVerifier(audit_repo, registry, loaders, settings.explorer_tx_url),
+        verifier=CaseVerifier(audit_repo, registry, loaders, settings.explorer_tx_url,
+                              anchoring_mode=anchoring_mode),
         anchorer=_SavingAnchorer(audit_repo, registry, store),
         settings=settings,
     )

@@ -47,9 +47,10 @@ def auth(token):
 
 
 def wait_verified(client, case_id, token):
+    """Wait for the local hash chain to settle. Offline anchors stay pending_anchor, never verified."""
     for _ in range(100):
         v = client.get(f"/audit/cases/{case_id}/verify", headers=auth(token)).json()
-        if v["events"] and all(e["status"] == "verified" for e in v["events"]):
+        if v["events"] and v["ok"] and all(e["status"] in ("verified", "pending_anchor") for e in v["events"]):
             return v
         time.sleep(0.05)
     raise AssertionError(v)
@@ -97,7 +98,9 @@ def test_full_reporter_journey(client):
                          "status_changed"]
     assert {"evidence_sealed", "inbox_message", "challenge_filed", "challenge_decided", "member_replaced"} <= set(types)
     receipts = client.get(f"/audit/cases/{case_id}/receipts", headers=auth(token)).json()
-    assert len(receipts) == len(types) and all(x["anchor_tx"] for x in receipts)
+    # Offline simulation never fabricates transaction references.
+    assert len(receipts) == len(types) and all(not x["anchor_tx"] for x in receipts)
+    assert all(x["explorer_url"] is None for x in receipts)
 
 
 def test_tampering_with_stored_content_is_detected(client):
