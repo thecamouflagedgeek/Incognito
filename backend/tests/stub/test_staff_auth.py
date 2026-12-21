@@ -16,9 +16,10 @@ from fastapi.testclient import TestClient
 from app.chain.signals import challenge_scope_text
 from app.core import staff_auth
 from app.core.authorization import hr_guard
-from app.core.staff_auth import StaffAuthConfig, authenticate_staff, verify_staff_token
+from app.core.staff_auth import StaffAuthConfig, authenticate_staff, create_dev_token, verify_staff_token
 from app.repositories.identity import InMemoryIdentityRepository, StaffRecord
 from app.stub.main import create_app
+from tests.stub.fake_supabase import FakeSupabase
 from tests.stub.test_stub_api import auth, proof, submit
 
 SECRET = "test-only-hs256-secret-not-a-real-key-32bytes"
@@ -224,6 +225,70 @@ def test_production_fails_closed_when_configuration_is_missing():
                     "SUPABASE_SECRET_KEY": "test-placeholder", "SUPABASE_JWT_SECRET": SECRET,
                     "STAFF_JWT_ISSUER": ISSUER,
                     "ENCRYPTION_KEY": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="})
+
+
+def test_dev_token_minting_is_development_only():
+    with TestClient(create_app({**BASE_ENV, "APP_ENV": "development"})) as dev:
+        # No token and forged tokens still get 401.
+        assert dev.get("/hr/cases").status_code == 401
+        assert dev.get("/hr/me", headers={"Authorization": "Bearer not-a-token"}).status_code == 401
+        forged = make_token("usr_sarah", "hr_reviewer", secret="wrong-secret-that-is-long-enough-32b")
+        assert dev.get("/hr/me", headers={"Authorization": f"Bearer {forged}"}).status_code == 401
+
+        minted = dev.post("/_stub/dev-token", json={"staff_id": "usr_sarah"})
+        assert minted.status_code == 200, minted.text
+        body = minted.json()
+        assert body["token_type"] == "bearer" and 0 < body["expires_in"] <= 300
+        dev_token = body["access_token"]
+        me = dev.get("/hr/me", headers={"Authorization": f"Bearer {dev_token}"})
+        assert me.status_code == 200 and me.json()["id"] == "usr_sarah"
+        assert dev.get("/hr/cases", headers={"Authorization": f"Bearer {dev_token}"}).status_code == 200
+        assert dev.post("/_stub/dev-token", json={"staff_id": "usr_missing"}).status_code == 404
+        # Existing /_stub routes keep requiring the stub admin key; dev-token is the only bearer bootstrap.
+        assert dev.get("/_stub/cases").status_code == 403
+        assert dev.get("/_stub/cases", headers={"X-Stub-Admin": "adm"}).status_code == 200
+        dev_secret = dev.app.state.staff_auth.dev_token_secret
+        assert dev_secret
+
+    prod_env = {
+        "APP_ENV": "production", "CHAIN_MODE": "live",
+        "AMOY_RPC_URL": "http://127.0.0.1:8545", "RELAYER_PRIVATE_KEY": "0x" + "1" * 64,
+        "DATABASE_URL": "postgresql://user:pass@localhost:5432/postgres", "SEMAPHORE_GROUP_ID": "1",
+        "REGISTRY_ADDRESS": "0x" + "2" * 40,
+        "SUPABASE_URL": "https://example.supabase.co", "SUPABASE_SECRET_KEY": "test-placeholder",
+        "SUPABASE_JWT_SECRET": SECRET, "STAFF_JWT_ISSUER": ISSUER, "STAFF_JWT_AUDIENCE": AUDIENCE,
+        "ENCRYPTION_KEY": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+        "STUB_ADMIN_KEY": "adm",
+    }
+    repo = InMemoryIdentityRepository()
+    repo.save_staff(StaffRecord("usr_sarah", "usr_sarah", "Sarah Jenkins", "hr_reviewer", "HR Lead"))
+    prod = create_app(dict(prod_env), supabase_client=FakeSupabase(), staff_repository=repo)
+    paths = set(prod.openapi()["paths"])
+    assert "/_stub/dev-token" not in paths and "/_stub/cases" not in paths
+    prod_client = TestClient(prod)
+    assert prod_client.post("/_stub/dev-token", json={"staff_id": "usr_sarah"}).status_code == 404
+    assert prod_client.get("/hr/me", headers={"Authorization": f"Bearer {dev_token}"}).status_code == 401
+    assert prod_client.get("/hr/me").status_code == 401
+    assert prod_client.get("/hr/me", headers=bearer("usr_sarah", "hr_reviewer")).status_code == 200
+
+
+def test_production_rejects_dev_signing_secret_even_if_config_contains_it():
+    mini = FastAPI()
+    mini.state.app_env = "production"
+    mini.state.admin_key = "adm"
+    repo = InMemoryIdentityRepository()
+    repo.save_staff(StaffRecord("usr_sarah", "usr_sarah", "Sarah Jenkins", "hr_reviewer", "HR Lead"))
+    mini.state.identity_repository = repo
+    dev_secret = "development-only-secret-that-must-never-work-in-production"
+    mini.state.staff_auth = StaffAuthConfig(jwt_secret=None, jwks_url="https://auth.test.local/jwks.json",
+                                            issuer=ISSUER, audience=AUDIENCE, dev_token_secret=dev_secret)
+    token, _ = create_dev_token("usr_sarah", "hr_reviewer", mini.state.staff_auth)
+
+    @mini.get("/who")
+    def who(request: Request):
+        return {"id": authenticate_staff(request).id}
+
+    assert TestClient(mini).get("/who", headers={"Authorization": f"Bearer {token}"}).status_code == 401
 
 
 def test_production_ignores_stub_headers_even_if_admin_key_is_set():
