@@ -165,11 +165,18 @@ def _evidence_status(request: Request, case: Case, verification) -> dict[str, st
             for c in verification.events if c.event_type == "evidence_sealed"}
 
 
+def _membership(request: Request, case: Case) -> str:
+    if _offline_anchor_status(request):
+        return "offline_demo"
+    return "verified" if _chain(request).zk.receipt_matches(case) else "unverified"
+
+
 def complaint_dto(request: Request, case: Case, verification=None) -> dict:
     p = case.payload
     cat = _category(case)
     sev = case.severity or intelligence.severity(p["title"], p["description"], p["category"])
     ev_status = _evidence_status(request, case, verification)
+    membership = _membership(request, case)
     evidence = [{
         "id": e.evidence_id, "name": e.name, "size": f"{e.size / 1024:.1f} KB", "mimeType": e.mime,
         "sha256Hash": e.sha256, "zkpCommitment": case.nullifier, "uploadTimestamp": case.created_at,
@@ -191,7 +198,8 @@ def complaint_dto(request: Request, case: Case, verification=None) -> dict:
         "departmentScope": "Organisation-wide", "assignedInvestigatorId": case.investigator_id,
         "committeeMemberIds": [m["member_id"] for m in case.committee], "revokedMemberIds": list(case.revoked_ids),
         "activeChallengeId": pending.challenge_id if pending else None, "evidence": evidence,
-        "blockchainSealTx": case.proof_tx, "zkpNullifierHash": case.nullifier,
+        "membershipVerification": membership, "zkpNullifierHash": case.nullifier,
+        "blockchainSealTx": case.proof_tx if membership == "verified" else "",
         "witnessQuorumActive": status == "witness_quorum_active", "requiredNextAction": _next_action(status),
         "resolution": case.resolution, "hasSubjectRef": case.subject_ref is not None}
 
@@ -212,13 +220,12 @@ def _audit_details(event_type: str, data: dict, offline: bool = False) -> tuple[
     return {
         "complaint_submitted": (("Employee (offline test chain: proof not checked)", "Anonymous report sealed. Offline "
                                  "test chain: the Semaphore proof was not checked cryptographically.") if offline else
-                                ("Employee (ZK proof verified)", "Anonymous report sealed; Semaphore proof validated "
-                                 "on-chain.")),
+                                ("Anonymous reporter", "Report submitted. See the membership verification status.")),
         "case_classified": ("Classification engine", f"Classified as {data.get('category')}."),
         "committee_assigned": ("Case assignment", "Committee assigned: "
                                + ", ".join(name(i) for i in data.get("member_ids", [])) + "."),
         "status_changed": ("Workflow", f"Status changed from {data.get('from')} to {data.get('to')}."),
-        "challenge_filed": ("Employee (ZK proof verified)", f"Committee challenge filed against "
+        "challenge_filed": ("Reporter (offline demo)" if offline else "Anonymous reporter", f"Committee challenge filed against "
                             f"{name(data.get('member_id'))}."),
         "challenge_decided": (name(data.get("reviewer_id")), f"Challenge {data.get('challenge_id')} "
                               f"{data.get('decision')}."),
@@ -521,7 +528,7 @@ def build_hr_router() -> APIRouter:
         return {"verified": status in ("verified", "pending_anchor") and sha_ok
                     and report["status"] in ("VERIFIED", "NOT_ANCHORED", "PARTIAL"),
                 "sha256Matches": sha_ok,
-                "zkpVerified": bool(c.nullifier), "anchorStatus": status,
+                "zkpVerified": _membership(request, c) == "verified", "anchorStatus": status,
                 "verificationStatus": report["status"], "auditChainStatus": report["audit_chain_status"],
                 "encrypted": bool(ev.encrypted), "checks": checks,
                 "blockTimestamp": at, "note": report["note"]}
@@ -681,8 +688,7 @@ def build_hr_router() -> APIRouter:
         sections = [
             ("Case", f"Reference: {c.case_id}\nCategory: {p['category']}\nSeverity (triage): "
                      f"{(c.severity or {}).get('level', 'n/a')}\nStatus: {c.status}\nSubmitted: {c.created_at}\n"
-                     f"Reporter: anonymous (Semaphore proof, nullifier {c.nullifier[:16]}...)\n"
-                     f"Proof transaction: {c.proof_tx}"),
+                     f"Reporter membership: {_membership(request, c)}"),
             ("Report", f"Title: {p['title']}\nIncident date: {p.get('incident_date') or 'not given'}\n\n"
                        f"{p['description']}"),
             ("Committee", "\n".join(f"{m['name']} ({m['role']})" for m in c.committee)

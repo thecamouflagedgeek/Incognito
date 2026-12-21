@@ -14,7 +14,7 @@ void main() {
     await tester.tap(find.text('Get started'));
     await tester.pumpAndSettle();
     expect(find.text('Explore the labelled demo'), findsOneWidget);
-    expect(find.textContaining('integration pending'), findsOneWidget);
+    expect(find.textContaining('Employee membership is not verified'), findsOneWidget);
   });
   test('Demo challenge cannot approve or reassign a committee', () async {
     final repository = DemoRepository();

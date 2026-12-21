@@ -250,8 +250,9 @@ abstract interface class EmployeeRepository {
     String title,
     String description,
     DateTime date,
-    List<String> files,
-  );
+    List<String> files, {
+    Map<String, String>? reviewedHashes,
+  });
   Future<void> challenge(
     Report report,
     String member,
@@ -391,8 +392,9 @@ class DemoRepository implements EmployeeRepository, StoryReportRepository {
     String title,
     String description,
     DateTime date,
-    List<String> files,
-  ) async {
+    List<String> files, {
+    Map<String, String>? reviewedHashes,
+  }) async {
     await _delay();
     final report = Report(
       id: 'INC-${1042 + _reports.length}',

@@ -91,6 +91,8 @@ class SemaphoreClient:
     def add_member(self, group_id: int, commitment: int) -> AddedMember:
         receipt = self._sender.send(self._c.functions.addMember(group_id, commitment))
         args = self._c.events.MemberAdded().process_receipt(receipt, errors=DISCARD)[0]["args"]
+        if args["groupId"] != group_id or args["identityCommitment"] != commitment:
+            raise ValueError("unexpected enrollment receipt")
         return AddedMember(index=args["index"], commitment=args["identityCommitment"],
                            root=args["merkleTreeRoot"], tx_hash=Web3.to_hex(receipt["transactionHash"]))
 

@@ -28,9 +28,13 @@ String friendlyError(
       return 'Please check the report title and description. Your draft remains here.';
     }
     return switch (error.reason) {
-      'replay' => 'This was already submitted. One report per day, and one challenge per committee member.',
+      'evidence_changed' => 'A file changed or disappeared. Upload stopped. Check My Reports before retrying.',
+      'replay' => 'This proof was already used. Check My Reports before retrying.',
+      'mode_mismatch' => 'This server does not match the configured verification mode.',
+      'proof_expired' => 'Your proof expired. Retry to prepare a fresh proof.',
+      'verification_unavailable' => 'Membership verification could not be confirmed.',
       'bad_enroll_code' =>
-        'That invite code was not accepted. Check it with HR.',
+        'This one-time code is invalid, expired or already used. Contact HR.',
       'network_error' =>
         'No connection to INCOGNITO. Check your network and retry.',
       'case_not_found' => 'This case is not available on this phone.',

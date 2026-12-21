@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:intl/intl.dart';
 
 import '../data/repository.dart';
+import '../privacy/detector.dart';
 import '../features/story/story_state.dart';
 import 'api_client.dart';
 import 'evidence_vault.dart';
@@ -212,8 +213,16 @@ class LiveRepository implements EmployeeRepository, StoryReportRepository {
 
   Future<Report> _submit(
     Map<String, Object?> payload,
-    Iterable<({String path, String name})> files,
-  ) async {
+    Iterable<({String path, String name})> files, {
+    Map<String, String>? reviewedHashes,
+  }) async {
+    if (reviewedHashes != null) {
+      for (final f in files) {
+        if (!reviewedHashes.containsKey(f.path) || !await File(f.path).exists()) {
+          throw ApiFailure('evidence_changed');
+        }
+      }
+    }
     late Json created;
     try {
       created = await _zk.submitReport({
@@ -267,8 +276,13 @@ class LiveRepository implements EmployeeRepository, StoryReportRepository {
       _recipientKeyPins.addAll(verified.pins);
       for (final f in files) {
         final file = File(f.path);
-        if (!file.existsSync()) continue;
+        if (!await file.exists() || await file.length() > 20 * 1024 * 1024) {
+          throw ApiFailure('evidence_changed');
+        }
         final plaintext = await file.readAsBytes();
+        if (reviewedHashes != null && reviewedHashes[f.path] != evidenceDigest(plaintext)) {
+          throw ApiFailure('evidence_changed');
+        }
         final mime = detectEvidenceMime(plaintext, f.name);
         final encrypted = await EvidenceVault.encryptEvidence(
           plaintext: plaintext,
@@ -297,8 +311,9 @@ class LiveRepository implements EmployeeRepository, StoryReportRepository {
     String title,
     String description,
     DateTime date,
-    List<String> files,
-  ) => _submit(
+    List<String> files, {
+    Map<String, String>? reviewedHashes,
+  }) => _submit(
     {
       'category': category,
       'categories': [category],
@@ -306,7 +321,9 @@ class LiveRepository implements EmployeeRepository, StoryReportRepository {
       'description': description,
       'incident_date': DateFormat('yyyy-MM-dd').format(date),
     },
-    files.map((p) => (path: p, name: p.replaceAll(r'\', '/').split('/').last)),
+    [for (final (i, p) in files.indexed)
+      (path: p, name: reviewedHashes == null ? p.replaceAll(r'\', '/').split('/').last : neutralName(p, i))],
+    reviewedHashes: reviewedHashes,
   );
 
   @override
@@ -324,6 +341,7 @@ class LiveRepository implements EmployeeRepository, StoryReportRepository {
       for (final a in submission.attachments)
         if (a.path != null) (path: a.path!, name: a.name),
     ],
+    reviewedHashes: submission.reviewedHashes,
   );
 
   /// Reflect & Reform: anonymous, structured feedback once the case is resolved (no free text).

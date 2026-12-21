@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../data/repository.dart';
+import '../../privacy/review.dart';
 import '../../widgets/components.dart';
 import '../../core/theme.dart';
 import '../../integration/errors.dart';
@@ -202,9 +203,15 @@ class _StoryReviewScreenState extends ConsumerState<StoryReviewScreen> {
       error = null;
     });
     try {
+      final draft = ref.read(storyProvider);
+      final review = await reviewPrivacy(context,
+        text: draft.narrative, demo: demoEnabled,
+        files: [for (final f in draft.attachments) (name: f.name, path: f.path)],
+      );
+      if (!mounted || review == null || !identical(draft, ref.read(storyProvider))) return;
       final report = await ref
           .read(storyProvider.notifier)
-          .submit(explicitlyConfirmed: confirmed);
+          .submit(explicitlyConfirmed: confirmed, reviewedText: review.text, reviewedHashes: review.hashes);
       if (mounted) context.go('/success', extra: report);
     } catch (e) {
       if (mounted) {
@@ -317,7 +324,7 @@ class _StoryReviewScreenState extends ConsumerState<StoryReviewScreen> {
           HintCard(
             modeText(
               'Demo submission stores the exact narrative, suggested categories and attachment names in a local case. File contents are not uploaded. Live POST /reports and evidence submission remain pending an agreed contract. No HR-visible record is created by this demo.',
-              'Submitting sends the exact reviewed story and selected categories as a formal anonymous report. Selected attachments upload after the report is accepted. The assigned investigation team can then access this case.',
+              'A local privacy check runs before submission. Only the reviewed story and selected categories are sent in the report. Selected attachments upload after the report is accepted. The assigned investigation team can then access this case.',
             ),
           ),
           CheckboxListTile(

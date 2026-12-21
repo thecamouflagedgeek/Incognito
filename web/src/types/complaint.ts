@@ -57,6 +57,7 @@ export interface Complaint {
   activeChallengeId?: string;
   evidence: EvidenceFile[];
   blockchainSealTx: string;
+  membershipVerification?: 'verified' | 'offline_demo' | 'unverified';
   zkpNullifierHash: string;
   witnessQuorumActive: boolean;
   requiredNextAction: string;

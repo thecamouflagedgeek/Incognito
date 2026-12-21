@@ -60,6 +60,7 @@ def test_enroll_needs_code(client):
     assert client.post("/zk/enroll", json={"commitment": "5"}).status_code == 403
     assert client.post("/zk/enroll", json={"commitment": "5"}, headers={"X-Enroll-Code": "nope"}).status_code == 403
     r = client.post("/zk/enroll", json={"commitment": "5"}, headers={"X-Enroll-Code": "CODE-1"})
+    assert client.post("/zk/enroll", json={"commitment": "6"}, headers={"X-Enroll-Code": "CODE-1"}).status_code == 403
     assert r.status_code == 200 and r.json()["index"] == 0
     assert client.get("/zk/group").json()["members"] == ["5"]
 

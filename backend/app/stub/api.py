@@ -108,15 +108,16 @@ def _parse(model, raw: str):
     try:
         return model.model_validate(json.loads(raw))
     except (json.JSONDecodeError, ValidationError) as exc:
-        raise HTTPException(422, {"reason": "bad_payload", "detail": str(exc)[:500]})
+        raise HTTPException(422, {"reason": "bad_payload"})
 
 
 def _rejected(exc: ProofRejected) -> HTTPException:
-    return HTTPException(400, {"reason": exc.reason})
+    return HTTPException(503 if exc.reason in ("unknown_revert", "verification_unavailable") else 400,
+                         {"reason": exc.reason})
 
 
 def _explorer(request: Request, tx: str) -> str:
-    return _chain(request).settings.explorer_tx_url.format(hash=tx)
+    return _chain(request).settings.explorer_tx_url.format(hash=tx) if tx else ""
 
 
 def case_view(case: Case) -> dict:
@@ -278,14 +279,16 @@ def build_api_router() -> APIRouter:
                                        {c.fingerprint for c in store.cases.values()}, fingerprint)
         if not check["accepted_for_review"]:
             raise HTTPException(422, {"reason": "claim_integrity", "flags": check["flags"]})
+        case_id = new_id("INC")
+        zk = _chain(request).zk
+        scopes = [] if zk.live else complaint_scope_texts(datetime.now(timezone.utc).date())
         try:
-            ok = _chain(request).zk.verify_submission(
-                body.proof, body.payload, complaint_scope_texts(datetime.now(timezone.utc).date()), "complaint")
+            ok = zk.verify_submission(body.proof, body.payload, scopes, "complaint",
+                                      case_ref=case_id, ticket_key=request.app.state.ticket_key)
         except ProofRejected as exc:
             raise _rejected(exc)
         token = secrets.token_urlsafe(32)
         sev = intelligence.severity(payload.title, payload.description, payload.category)
-        case_id = new_id("INC")
         with store.lock, persist.write(request, new_case_id=case_id):
             case = Case(case_id, token_hash(token), body.payload, "submitted", now(),
                         nullifier=str(ok.nullifier), proof_tx=ok.tx_hash, severity=sev,
@@ -302,7 +305,8 @@ def build_api_router() -> APIRouter:
             _set_status(request, case, "committee_assigned")
             store.save()
         _record_correlations(request, case)
-        return {"case_id": case_id, "case_token": token, "status": case.status, "proof_tx": ok.tx_hash,
+        return {"verification": "verified" if zk.live else "offline_demo",
+                "case_id": case_id, "case_token": token, "status": case.status, "proof_tx": ok.tx_hash,
                 "explorer_url": _explorer(request, ok.tx_hash)}
 
     @r.get("/reports/{case_id}")
@@ -414,7 +418,8 @@ def build_api_router() -> APIRouter:
                 raise HTTPException(422, {"reason": "proof_required", "message": "Zero-knowledge proof is required for challenge submission in live mode."})
             try:
                 ok = _chain(request).zk.verify_submission(
-                    body.proof, body.payload, [challenge_scope_text(case.case_id, p.member_id)], "challenge")
+                    body.proof, body.payload, [challenge_scope_text(case.case_id, p.member_id)], "challenge",
+                    case_ref=case.case_id, ticket_key=request.app.state.ticket_key)
                 tx_hash = ok.tx_hash
                 nullifier = str(ok.nullifier)
             except ProofRejected as exc:
@@ -430,7 +435,7 @@ def build_api_router() -> APIRouter:
             nullifier = str(ok.nullifier)
         else:
             # Proof-less challenge: offline demo only, and it gets no invented transaction hash.
-            if not getattr(request.app.state, "demo_permitted", True):
+            if not getattr(request.app.state, "demo_permitted", False):
                 raise HTTPException(403, {"reason": "demo_disabled", "message": "Offline demo challenge submission is disabled in this environment."})
             tx_hash, nullifier = "", ""
         store = _store(request)

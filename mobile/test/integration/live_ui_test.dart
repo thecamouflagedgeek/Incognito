@@ -46,6 +46,7 @@ class FakeApi extends IncognitoApi {
 
   @override
   Future<Json> group() async => {
+    'chain_mode': 'offline',
     'group_id': 23,
     'depth': 16,
     'members': members,
@@ -92,7 +93,7 @@ void main() {
     await tester.tap(find.text('Verify membership'));
     await tester.pumpAndSettle();
     expect(
-      find.text('That invite code was not accepted. Check it with HR.'),
+      find.text('This one-time code is invalid, expired or already used. Contact HR.'),
       findsOneWidget,
     );
     expect(container.read(sessionProvider), isFalse);

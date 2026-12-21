@@ -11,11 +11,12 @@ class RetryApi extends IncognitoApi {
   int attempts = 0;
   @override
   Future<Json> group() async => {
+    'chain_mode': 'offline',
     'members': [member],
     'onchain_root': '1',
   };
   @override
-  Future<Json> complaintScope() async => {'sdk_argument': 'complaint:demo'};
+  Future<Json> complaintScope() async => {'chain_mode': 'offline', 'sdk_argument': 'complaint:demo'};
   @override
   Future<Json> submitReport(String payload, Json proof) async {
     if (++attempts > 1) {

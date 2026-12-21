@@ -3,6 +3,7 @@
 CHAIN_MODE=offline (default): no chain, no DB, proofs not checked cryptographically. For UI work.
 CHAIN_MODE=live: real Semaphore group + CaseAuditRegistry on Amoy (needs the repo .env and DATABASE_URL)."""
 import base64
+import hmac
 import json
 import os
 import secrets
@@ -14,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.chain.config import ChainSettings
-from app.chain.routes import build_router
+from app.chain.routes import EnrollIn, build_router
 from app.chain.services import start_anchorer
 from app.stub.api import build_admin_router, build_api_router
 from app.stub.chain import build_stub_services
@@ -37,11 +38,18 @@ def _load_dotenv(path: Path) -> dict[str, str]:
     return env
 
 
-def enroll_guard(request: Request, x_enroll_code: str | None = Header(default=None)):
-    """Stand-in for M2's HR-issued one-time enrolment codes. STUB_ENROLL_CODES is a comma-separated allowlist."""
-    codes = request.app.state.enroll_codes
-    if not x_enroll_code or not any(secrets.compare_digest(x_enroll_code, c) for c in codes):
-        raise HTTPException(403, {"reason": "bad_enroll_code"})
+def enroll_guard(request: Request, body: EnrollIn, x_enroll_code: str | None = Header(default=None)):
+    state = request.app.state
+    if x_enroll_code:
+        if state.chain_mode == "live":
+            if state.chain.zk.redeem(x_enroll_code):
+                return
+        else:
+            with state.store.lock:
+                if x_enroll_code in state.enroll_codes:
+                    state.enroll_codes.remove(x_enroll_code)
+                    return
+    raise HTTPException(403, {"reason": "bad_enroll_code"})
 
 
 def case_guard(request: Request, case_id: str, authorization: str | None = Header(default=None)):
@@ -89,13 +97,13 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None) -> FastA
         raise RuntimeError("CHAIN_MODE cannot be offline in production environment (APP_ENV=production)")
 
     is_prod = app_env == "production"
-    demo_mode = (not is_prod) and env.get("DEMO_MODE", "true").lower() in ("true", "1", "yes")
+    demo_mode = mode == "offline" and (not is_prod) and env.get("DEMO_MODE", "true").lower() in ("true", "1", "yes")
     # Legacy plaintext evidence routes are a development/migration mechanism only. Production always
     # rejects them (no configuration can re-enable plaintext upload/retrieval in production).
     legacy_flag = env.get("ALLOW_LEGACY_PLAINTEXT_EVIDENCE", "true").lower() in ("true", "1", "yes")
-    legacy_plaintext_allowed = (not is_prod) and legacy_flag
+    legacy_plaintext_allowed = mode == "offline" and not is_prod and legacy_flag
     legacy_v1_flag = env.get("ALLOW_LEGACY_ENVELOPE_V1", "false").lower() in ("true", "1", "yes")
-    legacy_v1_allowed = (not is_prod) and legacy_v1_flag
+    legacy_v1_allowed = mode == "offline" and not is_prod and legacy_v1_flag
 
     settings = ChainSettings.from_env({**_OFFLINE_DEFAULTS, **env} if mode == "offline" else env)
     key_str = env.get("ENCRYPTION_KEY", "").strip()
@@ -108,10 +116,12 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None) -> FastA
         except Exception:
             pass
 
+    if mode == "live" and not key_bytes:
+        raise RuntimeError("Live proof tickets require ENCRYPTION_KEY (32 bytes)")
     state_path = env.get("STUB_STATE_PATH")
     if not state_path and not is_prod and key_bytes:
         backend_dir = Path(__file__).resolve().parents[2]
-        state_path = str(backend_dir / ".stub_state.json")
+        state_path = str(backend_dir / (".stub_state.json" if mode == "offline" else "live.stub_state.json"))
 
     supabase_repo = None
     supabase_url = env.get("SUPABASE_URL")
@@ -234,6 +244,8 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None) -> FastA
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.chain = build_stub_services(settings, store, offline=mode == "offline")
+        if app.state.chain.zk.live != (mode == "live"):
+            raise RuntimeError("Proof verifier mode mismatch")
         if mode == "offline" and store.supabase is None:
             # Demo seed only: gives the seeded cases a starting audit trail. Never for real (Supabase) records,
             # whose audit history is loaded as stored.
@@ -264,6 +276,8 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None) -> FastA
     }
     app.state.supabase = supabase_repo
     app.state.chain_mode = mode
+    domain = f"incognito:proof:v1:{settings.semaphore_address.lower()}:{settings.group_id}"
+    app.state.ticket_key = hmac.digest(key_bytes, domain.encode(), "sha256") if mode == "live" else None
     app.state.is_production = is_prod
     app.state.allow_legacy_envelope_v1 = legacy_v1_allowed
     app.state.legacy_plaintext_evidence = legacy_plaintext_allowed
@@ -272,17 +286,18 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None) -> FastA
     # Until then the stub header identity is permitted only in non-production and only when
     # ALLOW_STUB_STAFF_AUTH is not disabled. Production without a provider fails closed.
     app.state.auth_provider = None
-    app.state.stub_staff_auth_permitted = (not is_prod) and (
+    app.state.stub_staff_auth_permitted = mode == "offline" and not is_prod and (
         env.get("ALLOW_STUB_STAFF_AUTH", "true").lower() in ("true", "1", "yes"))
     app.state.demo_permitted = (not is_prod) and demo_mode and mode == "offline"
-    app.state.enroll_codes = [c.strip() for c in env.get("STUB_ENROLL_CODES", "DEMO-INVITE").split(",") if c.strip()]
+    app.state.enroll_codes = ({c.strip() for c in env.get("STUB_ENROLL_CODES", "DEMO-INVITE").split(",") if c.strip()}
+                              if mode == "offline" else set())
     app.state.admin_key = env.get("STUB_ADMIN_KEY", "adm" if not is_prod else "")
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
                        expose_headers=["X-Export-Id", "X-Content-SHA256", "Content-Disposition"])
     app.include_router(build_router(enroll_guard=enroll_guard, case_guard=case_guard))
     app.include_router(build_api_router())
     app.include_router(build_hr_router())
-    if app.state.admin_key:
+    if mode == "offline" and app.state.admin_key:
         app.include_router(build_admin_router())
     return app
 

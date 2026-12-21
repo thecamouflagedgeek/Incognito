@@ -44,6 +44,11 @@ kotlin {
     }
 }
 
+dependencies {
+    // Bundled Latin OCR model. Recognition works offline without a model download.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+}
+
 flutter {
     source = "../.."
 }

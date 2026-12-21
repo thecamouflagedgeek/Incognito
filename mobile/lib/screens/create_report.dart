@@ -8,6 +8,8 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../data/repository.dart';
+import '../privacy/review.dart';
+import '../privacy/detector.dart';
 import '../widgets/components.dart';
 import '../core/theme.dart';
 import '../integration/errors.dart';
@@ -93,16 +95,20 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
   Future<void> submit() async {
     setState(() => busy = true);
     try {
+      final review = await reviewPrivacy(context,
+        title: title.text.trim(), text: description.text.trim(), demo: demoEnabled,
+        files: [for (final f in files) (name: f.name, path: f.path)],
+      );
+      if (!mounted || review == null) return;
       final report = await ref
           .read(repositoryProvider)
           .submit(
             category!,
-            title.text.trim(),
-            description.text.trim(),
+            review.title,
+            review.text,
             date,
-            files
-                .map((f) => demoEnabled ? f.name : (f.path ?? f.name))
-                .toList(),
+            [for (final (i,f) in files.indexed) demoEnabled ? neutralName(f.name,i) : f.path!],
+            reviewedHashes: review.hashes,
           );
       ref.invalidate(reportsProvider);
       if (mounted) context.pushReplacement('/success', extra: report);
@@ -286,6 +292,7 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
             children: [
               Text(category!, style: const TextStyle(color: purple)),
               const SizedBox(height: 16),
+              const Text('A local privacy check runs before submission.'),
               Text(title.text, style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 12),
               Text(description.text),
@@ -299,7 +306,7 @@ class _CreateReportScreenState extends ConsumerState<CreateReportScreen> {
           modeText(
             'This creates a local demo case only. There is no backend acceptance, upload, or cryptographic seal. Demo data disappears when the session is cleared or the app closes.',
             chainText(
-              'Your phone proves you are an employee without saying which one, and the proof is checked on Polygon. This takes a few seconds. One report per day.',
+              'Your phone proves employee membership without disclosing your identity. Each report uses a fresh, short-lived proof.',
               demoAllowMultipleReports
                   ? 'Test backend: repeat reports are enabled. The proof is not checked cryptographically and nothing goes on-chain.'
                   : 'Test backend: the proof is not checked cryptographically and nothing goes on-chain. One report per day.',
@@ -352,7 +359,7 @@ class SuccessScreen extends StatelessWidget {
                 report.alreadySubmitted
                     ? 'This report was already accepted. Opening your existing case; no duplicate case was created.'
                     : chainText(
-                        'Report accepted and sealed on Polygon.\nKeep this phone: it holds the only key to this case.',
+                        'Employee membership verified on Polygon. Report accepted.\nKeep this phone: it holds the only key to this case.',
                         'Report accepted and sealed in the audit log (offline test chain).\nKeep this phone: it holds the only key to this case.',
                       ),
               ),

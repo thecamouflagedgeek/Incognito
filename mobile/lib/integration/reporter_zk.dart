@@ -26,17 +26,33 @@ class ReporterZk {
       const String.fromEnvironment('ZK_PROVER') == 'offline' &&
       _prover is OfflineProver;
 
-  /// One-time enrolment with an HR-issued code. Re-enrolling the same phone is treated as success.
+  void _checkMode(Json response) {
+    final expected = _prover is OfflineProver ? 'offline' : 'live';
+    if (response['chain_mode'] != expected) throw ApiFailure('mode_mismatch');
+  }
+
+  Future<Json> _group() async {
+    final group = await _api.group();
+    _checkMode(group);
+    return group;
+  }
+
+  // Only the commitment leaves this device. Never forward an invite to a mismatched demo.
   Future<void> enroll(String enrollCode) async {
-    try {
-      await _api.enroll(await _prover.commitment(), enrollCode);
-    } on ApiFailure catch (e) {
-      if (e.reason != 'already_enrolled') rethrow;
-    }
+    await _group();
+    await _api.enroll(await _prover.commitment(), enrollCode);
+  }
+
+  String _payload(Map<String, Object?> fields, Json scope) {
+    _checkMode(scope);
+    if (_prover is OfflineProver) return jsonEncode(fields);
+    final ticket = scope['client_nonce'];
+    if (ticket is! String || ticket.isEmpty) throw ApiFailure('proof_expired');
+    return jsonEncode({...fields, 'client_nonce': ticket});
   }
 
   Future<bool> isEnrolled() async {
-    final members = List<String>.from((await _api.group())['members'] as List);
+    final members = List<String>.from((await _group())['members'] as List);
     return members.contains(await _prover.commitment());
   }
 
@@ -45,7 +61,7 @@ class ReporterZk {
     String scopeArgument, {
     bool report = false,
   }) async {
-    final group = await _api.group();
+    final group = await _group();
     final members = List<String>.from(group['members'] as List);
     if (!members.contains(await _prover.commitment())) throw NotEnrolled();
     final prover = _prover;
@@ -68,12 +84,18 @@ class ReporterZk {
 
   /// POST /reports. Returns {case_id, case_token, status, proof_tx, explorer_url}.
   Future<Json> submitReport(Map<String, Object?> report) async {
-    final payload = jsonEncode(report);
-    final scope = (await _api.complaintScope())['sdk_argument'] as String;
-    return _api.submitReport(
+    final scope = await _api.complaintScope();
+    final payload = _payload(report, scope);
+    final receipt = await _api.submitReport(
       payload,
-      await _proof(payload, scope, report: true),
+      await _proof(payload, scope['sdk_argument'] as String, report: true),
     );
+    if (_prover is! OfflineProver &&
+        (receipt['verification'] != 'verified' ||
+            !RegExp(r'^0x[0-9a-fA-F]{64}$').hasMatch(receipt['proof_tx'] as String? ?? ''))) {
+      throw ApiFailure('verification_unavailable');
+    }
+    return receipt;
   }
 
   /// POST /reports/{id}/challenge with a proof scoped to (case, member): one challenge per member per case.
@@ -82,18 +104,13 @@ class ReporterZk {
     String caseToken,
     Map<String, Object?> challenge,
   ) async {
-    final payload = jsonEncode(challenge);
-    final scope =
-        (await _api.challengeScope(
-              caseId,
-              challenge['member_id']! as String,
-            ))['sdk_argument']
-            as String;
+    final scope = await _api.challengeScope(caseId, challenge['member_id']! as String);
+    final payload = _payload(challenge, scope);
     return _api.challenge(
       caseId,
       caseToken,
       payload,
-      await _proof(payload, scope),
+      await _proof(payload, scope['sdk_argument'] as String),
     );
   }
 }

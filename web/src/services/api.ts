@@ -77,7 +77,7 @@ export class ApiService {
   private static user: User = DEMO_USERS[0]; // Default Sarah Jenkins
   private static apiBaseUrl: string = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
   // Only an explicitly selected demo uses mock data. Live requests always fail closed.
-  private static readonly forceMock: boolean = import.meta.env.VITE_FORCE_MOCK === 'true';
+  private static readonly forceMock: boolean = import.meta.env.DEV && import.meta.env.VITE_FORCE_MOCK === 'true';
   private static stubAdminKey: string = import.meta.env.VITE_STUB_ADMIN_KEY || 'adm';
   // Investigator X25519 vault decryption keys: session memory only, per staff id. Never persisted or logged.
   private static vaultPrivateKeys: Map<string, string> = new Map();
@@ -683,7 +683,7 @@ export class ApiService {
       data: {
         verified: true,
         sha256Matches: true,
-        zkpVerified: true,
+        zkpVerified: false,
         blockTimestamp: '2026-10-09T08:35:40Z'
       },
       source: 'stateful_mock',

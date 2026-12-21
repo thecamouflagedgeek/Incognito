@@ -47,6 +47,7 @@ def test_case_visibility_by_role(client, case):
     assert client.get(f"/hr/cases/{case_id}", headers=as_("usr_priya")).status_code == 403
     dto = client.get(f"/hr/cases/{case_id}", headers=as_("usr_sarah")).json()
     assert dto["category"] == "bullying_authority_abuse" and dto["committeeMemberIds"] == ["usr_marcus", "usr_david"]
+    assert dto["membershipVerification"] == "offline_demo"
     assert dto["blockchainSealTx"] == "" and dto["zkpNullifierHash"]  # offline: no fake tx hash
 
 

@@ -277,6 +277,13 @@ export function ReportDetails({ complaintId, onBack, onNavigate }: ReportDetails
           <RelatedCasesPanel complaintId={complaint.id} onOpenCase={(id) => onNavigate('report_details', id)} />
 
           <Section title="Anonymity proof">
+            <p className="mb-3 text-sm font-semibold" role="status">
+              {ApiService.isForceMock() || complaint.membershipVerification === 'offline_demo'
+                ? 'Demo · Membership proof not verified'
+                : complaint.membershipVerification === 'verified'
+                  ? 'Verified anonymity · Employee membership confirmed at submission'
+                  : 'Employee membership unverified'}
+            </p>
             <dl className="space-y-2.5 text-xs">
               <div>
                 <dt className="text-muted">Report nullifier</dt>
@@ -287,7 +294,7 @@ export function ReportDetails({ complaintId, onBack, onNavigate }: ReportDetails
               <div>
                 <dt className="text-muted">Proof transaction</dt>
                 <dd className="mt-0.5 truncate font-mono text-ink" title={complaint.blockchainSealTx}>
-                  {shortHash(complaint.blockchainSealTx, 14, 8) || '—'}
+                  {!ApiService.isForceMock() && complaint.membershipVerification === 'verified' ? shortHash(complaint.blockchainSealTx, 14, 8) : '—'}
                 </dd>
               </div>
             </dl>
