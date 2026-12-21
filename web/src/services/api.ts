@@ -82,6 +82,9 @@ export class ApiService {
   private static mockFallback: boolean = import.meta.env.VITE_USE_MOCK_FALLBACK === 'true';
   // Staff identity and role come from this verified bearer token (Supabase Auth JWT), never from client headers.
   private static accessToken: string = import.meta.env.VITE_STAFF_TOKEN || '';
+  // Development only: when enabled, mint a short-lived dev staff token from the backend's /_stub/dev-token route
+  // before the app loads, then use the normal bearer path. Never active in production builds or with forced mock.
+  private static devAutoLogin: boolean = import.meta.env.DEV && import.meta.env.VITE_DEV_AUTO_LOGIN === 'true';
 
   public static setUser(user: User) {
     this.user = user;
@@ -93,6 +96,24 @@ export class ApiService {
 
   public static setAccessToken(token: string) {
     this.accessToken = token;
+  }
+
+  public static async ensureDevToken(): Promise<void> {
+    if (!this.devAutoLogin || this.forceMock || this.accessToken) return;
+    try {
+      const res = await fetch(`${this.apiBaseUrl}/_stub/dev-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ staff_id: this.user.id })
+      });
+      if (!res.ok) return;
+      const body = await res.json().catch(() => null);
+      if (typeof body?.access_token === 'string' && body.access_token) {
+        this.accessToken = body.access_token;
+      }
+    } catch {
+      // Leave unauthenticated; live requests surface the normal auth error.
+    }
   }
 
   public static setForceMock(mock: boolean) {
