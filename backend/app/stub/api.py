@@ -227,33 +227,6 @@ def create_invitation(request: Request, case: Case, context: str, alias: str) ->
 def build_api_router() -> APIRouter:
     r = APIRouter()
 
-    @r.get("/health")
-    def health(request: Request):
-        s = _chain(request).settings
-        store = _store(request)
-        return {
-            "ok": True,
-            "chain_mode": request.app.state.chain_mode,
-            "group_id": s.group_id,
-            "registry": s.registry_address or None,
-            # ok: the process is up. database: what the data store can do right now (fault isolation report).
-            "database": {
-                "configured": store.supabase is not None or store.persistence_down is not None,
-                "status": ("down" if store.persistence_down else
-                           "degraded" if store.persistence_problems else
-                           "ok" if store.supabase is not None else "not_configured"),
-                "writes": store.persistence_down is None,
-                "reason": store.persistence_down,
-                "problems": list(store.persistence_problems),
-            },
-            "persistence": {
-                "durable": store.is_durable,
-                "storage_type": "encrypted_file" if store.is_durable else "in_memory_process",
-                "state_path": str(store.path) if store.is_durable else None,
-            },
-            "demo_permitted": getattr(request.app.state, "demo_permitted", False),
-        }
-
     @r.get("/categories")
     def categories():
         return {"categories": CATEGORIES, "challenge_reasons": CHALLENGE_REASONS}

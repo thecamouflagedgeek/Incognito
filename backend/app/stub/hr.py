@@ -8,22 +8,30 @@ access rules the dashboard used to check in the browser:
 - Only independent_reviewer / administrator decide challenges; only the assigned investigator / administrator
   invites witnesses; witness responses are masked for everyone else.
 
-Stand-in auth: X-Stub-Admin (the stub's shared key) + X-Staff-Id (who is acting). M2's real auth replaces both."""
+Auth: verified Supabase Auth bearer JWTs (app.core.staff_auth). Every route declares an explicit policy
+(app.core.authorization); routes without one are denied by default. X-Stub-Admin + X-Staff-Id remain only as a
+development stand-in (APP_ENV=development).
+"""
 import base64
 import hashlib
 import secrets
+import time
+from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.chain.hashing import content_sha256
+from app.core.authorization import (ALL_STAFF, EXPORT_ROLES, HR_ADMIN, INDEPENDENT_REVIEWERS, INVESTIGATION_TEAM,
+                                    INVESTIGATOR_OR_ADMIN, SUPERVISORY, audit_denial, hr_guard, policy)
+from app.core.staff_auth import Staff, authenticate_staff
+from app.repositories.identity import (EnrollmentGrantRecord, InvitationRejected, StaffInvitationRecord,
+                                       StaffRecord)
 from app.stub.api import (_chain, _store, add_message, create_invitation, decide_challenge)
 from app.stub import intelligence, persist
-from app.stub.store import DEFAULT_REPLACEMENT, STAFF, Case, ChallengeRec, committee_entry, new_id, now
+from app.stub.store import DEFAULT_REPLACEMENT, STAFF, Case, ChallengeRec, committee_entry, new_id, now, token_hash
 from app.utils.pdf_generator import investigation_pdf
-
-SUPERVISORY = {"hr_reviewer", "independent_reviewer", "administrator"}
 
 _CATEGORY = {"Sexual Harassment": "sexual_harassment", "Discrimination": "discrimination",
              "Fraud": "whistleblowing_bribery", "Retaliation": "workplace_retaliation"}
@@ -37,6 +45,7 @@ _CHALLENGE_STATUS = {"pending_review": "pending_independent_review", "upheld": "
 _AUDIT_TYPE = {"complaint_submitted": "complaint_sealed_zkp", "committee_assigned": "committee_assigned",
                "challenge_filed": "committee_challenged", "challenge_decided": "challenge_adjudicated_revoked",
                "member_replaced": "reassignment_performed", "access_revoked": "access_denied_attempt",
+               "access_denied": "access_denied_attempt",
                "witness_quorum_started": "witness_invited", "witness_response_recorded": "witness_statement_recorded",
                "evidence_sealed": "evidence_integrity_verified", "export_generated": "legal_export_compiled"}
 _VERIFY = {"verified": "verified_commitment", "pending_anchor": "pending_verification",
@@ -44,30 +53,22 @@ _VERIFY = {"verified": "verified_commitment", "pending_anchor": "pending_verific
            "anchor_mismatch": "verification_failed"}
 
 
-class Staff(BaseModel):
-    id: str
-    name: str
-    role: str
-    title: str
-
-
-def staff(request: Request, x_stub_admin: str | None = Header(default=None),
-          x_staff_id: str | None = Header(default=None)) -> Staff:
-    key = request.app.state.admin_key
-    if not key or not x_stub_admin or not secrets.compare_digest(key, x_stub_admin):
-        raise HTTPException(401, {"reason": "staff_auth_required"})
-    s = STAFF.get(x_staff_id or "")
-    if s is None:
-        raise HTTPException(401, {"reason": "unknown_staff"})
-    return Staff(id=x_staff_id, name=s["name"], role=s["role"], title=s["title"])
+def staff(request: Request) -> Staff:
+    return authenticate_staff(request)
 
 
 def _forbidden(message: str) -> HTTPException:
     return HTTPException(403, {"reason": "forbidden", "message": message})
 
 
+def is_challenged(user: Staff, case: Case) -> bool:
+    return any(ch.member_id == user.id and ch.status == "pending_review" for ch in case.challenges)
+
+
 def can_access(user: Staff, case: Case) -> bool:
     if user.id in case.revoked_ids:
+        return False
+    if is_challenged(user, case):
         return False
     if user.role in SUPERVISORY:
         return True
@@ -87,7 +88,12 @@ def _case_for(request: Request, user: Staff, case_id: str) -> Case:
         _store(request).save()
         raise _forbidden(f"403: Forbidden - Access Revoked. {user.name} was removed from Case {case_id} "
                          "following independent challenge adjudication.")
+    if is_challenged(user, case):
+        audit_denial(request, case.case_id, user.id, "challenged")
+        raise _forbidden(f"403: Forbidden - Challenged member {user.name} cannot access Case {case_id} "
+                         "while the challenge is pending.")
     if not can_access(user, case):
+        audit_denial(request, case.case_id, user.id, "not_assigned")
         raise _forbidden(f"403: Forbidden - {user.name} ({user.role}) is not assigned to Case {case_id}.")
     return case
 
@@ -183,6 +189,8 @@ def _audit_details(event_type: str, data: dict, offline: bool = False) -> tuple[
         "member_replaced": ("Access control", f"{name(data.get('old_member_id'))} replaced by "
                             f"{name(data.get('new_member_id'))}."),
         "access_revoked": ("Access control", f"Case access revoked or denied for {name(data.get('member_id'))}."),
+        "access_denied": ("Access control", f"Access denied for {name(data.get('member_id'))} "
+                          f"({data.get('reason', 'not_authorized')})."),
         "inbox_message": ("Secure inbox", f"Message {data.get('direction')} sealed."),
         "evidence_sealed": ("Evidence vault", f"Evidence {data.get('evidence_id')} sealed "
                             f"({data.get('size')} bytes)."),
@@ -248,24 +256,50 @@ class CommitteeAssignIn(BaseModel):
     member_ids: list[str] = Field(min_length=1, max_length=5)
 
 
+class StaffInviteIn(BaseModel):
+    staff_id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=120)
+    title: str = Field(default="", max_length=160)
+    department: str = Field(default="", max_length=160)
+    role: Literal["hr_reviewer", "assigned_investigator", "committee_member", "independent_reviewer",
+                  "administrator"]
+
+
+class OnboardingAcceptIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: str = Field(min_length=8, max_length=200)
+
+
+class EnrollmentInviteIn(BaseModel):
+    employee_ref: str = Field(default="employee", max_length=64)
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
+
+
 def build_hr_router() -> APIRouter:
-    r = APIRouter(prefix="/hr", tags=["hr"])
+    r = APIRouter(prefix="/hr", tags=["hr"], dependencies=[Depends(hr_guard)])
 
     @r.get("/me")
+    @policy("hr.me", roles=ALL_STAFF)
     def me(user: Staff = Depends(staff)):
         return user
 
     @r.get("/cases")
+    @policy("hr.cases.list", roles=ALL_STAFF)
     def cases(request: Request, user: Staff = Depends(staff)):
         visible = [c for c in _store(request).cases.values() if can_access(user, c)]
         return [complaint_dto(request, c) for c in sorted(visible, key=lambda c: c.created_at, reverse=True)]
 
     @r.get("/cases/{case_id}")
+    @policy("hr.cases.read", roles=ALL_STAFF)
     def case(request: Request, case_id: str, user: Staff = Depends(staff)):
         c = _case_for(request, user, case_id)
         return complaint_dto(request, c, _chain(request).verifier.verify(case_id))
 
     @r.post("/cases/{case_id}/committee")
+    @policy("hr.cases.assign_committee", roles=HR_ADMIN)
     def assign_committee(request: Request, case_id: str, body: CommitteeAssignIn, user: Staff = Depends(staff)):
         """Seat a case committee. A seat must never route around the challenge process: members removed by an upheld
         challenge, or facing a pending one, cannot be seated, and the committee is frozen while a challenge is open."""
@@ -305,6 +339,7 @@ def build_hr_router() -> APIRouter:
         return complaint_dto(request, c, _chain(request).verifier.verify(case_id))
 
     @r.get("/cases/{case_id}/messages")
+    @policy("hr.cases.messages.read", roles=ALL_STAFF)
     def messages(request: Request, case_id: str, user: Staff = Depends(staff)):
         c = _case_for(request, user, case_id)
         inv = STAFF[c.investigator_id]["name"]
@@ -313,6 +348,7 @@ def build_hr_router() -> APIRouter:
                 for m in c.messages]
 
     @r.post("/cases/{case_id}/messages", status_code=201)
+    @policy("hr.cases.messages.send", roles=INVESTIGATION_TEAM)
     def send(request: Request, case_id: str, body: HrMessageIn, user: Staff = Depends(staff)):
         c = _case_for(request, user, case_id)
         if user.role not in ("assigned_investigator", "hr_reviewer", "administrator"):
@@ -327,6 +363,7 @@ def build_hr_router() -> APIRouter:
                 "isEncrypted": True}
 
     @r.get("/challenges")
+    @policy("hr.challenges.list", roles=ALL_STAFF)
     def challenges(request: Request, pool_id: str | None = None, user: Staff = Depends(staff)):
         out = []
         for c in _store(request).cases.values():
@@ -346,15 +383,18 @@ def build_hr_router() -> APIRouter:
         raise HTTPException(404, {"reason": "challenge_not_found"})
 
     @r.get("/challenges/{challenge_id}")
+    @policy("hr.challenges.read", roles=ALL_STAFF)
     def challenge(request: Request, challenge_id: str, user: Staff = Depends(staff)):
         c, ch = _find_challenge(request, challenge_id)
         if ch.member_id == user.id:
+            audit_denial(request, c.case_id, user.id, "challenged")
             raise _forbidden("403: Forbidden - Confidentiality Protection: Challenged committee members cannot "
                              "view the particulars of a challenge filed against their appointment.")
         _case_for(request, user, c.case_id)
         return challenge_dto(c, ch)
 
     @r.post("/challenges/{challenge_id}/decide")
+    @policy("hr.challenges.decide", roles=INDEPENDENT_REVIEWERS)
     def decide(request: Request, challenge_id: str, body: DecideIn, user: Staff = Depends(staff)):
         if user.role not in ("independent_reviewer", "administrator"):
             raise _forbidden("403: Forbidden - Only an authorized Independent Reviewer may adjudicate committee "
@@ -388,10 +428,12 @@ def build_hr_router() -> APIRouter:
         return out
 
     @r.get("/cases/{case_id}/witnesses")
+    @policy("hr.witnesses.list", roles=ALL_STAFF)
     def witnesses(request: Request, case_id: str, user: Staff = Depends(staff)):
         return _witness_dtos(request, user, _case_for(request, user, case_id))
 
     @r.get("/cases/{case_id}/witness-summary")
+    @policy("hr.witnesses.summary", roles=ALL_STAFF)
     def witness_summary(request: Request, case_id: str, user: Staff = Depends(staff)):
         c = _case_for(request, user, case_id)
         invs = [i for i in _store(request).invitations.values() if i.case_id == c.case_id]
@@ -401,6 +443,7 @@ def build_hr_router() -> APIRouter:
                 "pending": len(invs) - accepted - declined, "statementsSubmitted": 0, "quorumMet": accepted >= 2}
 
     @r.post("/cases/{case_id}/witnesses", status_code=201)
+    @policy("hr.witnesses.invite", roles=INVESTIGATOR_OR_ADMIN)
     def invite(request: Request, case_id: str, body: WitnessInviteIn, user: Staff = Depends(staff)):
         c = _case_for(request, user, case_id)
         if user.role not in ("assigned_investigator", "administrator"):
@@ -416,6 +459,7 @@ def build_hr_router() -> APIRouter:
         return {**dto, "witnessCode": code}
 
     @r.get("/audit")
+    @policy("hr.audit.read", roles=ALL_STAFF)
     def audit(request: Request, case_id: str | None = None, user: Staff = Depends(staff)):
         if case_id:
             return audit_dtos(request, _case_for(request, user, case_id))
@@ -426,6 +470,7 @@ def build_hr_router() -> APIRouter:
         return sorted(out, key=lambda d: d["timestamp"], reverse=True)
 
     @r.get("/cases/{case_id}/evidence/{evidence_id}/file")
+    @policy("hr.evidence.read", roles=ALL_STAFF)
     def evidence_file(request: Request, case_id: str, evidence_id: str, user: Staff = Depends(staff)):
         """The stored (cleaned) evidence file. Same access rules as the case; every opening is audited."""
         c = _case_for(request, user, case_id)
@@ -441,6 +486,7 @@ def build_hr_router() -> APIRouter:
                                  "Content-Disposition": "inline", "X-Content-Type-Options": "nosniff"})
 
     @r.get("/cases/{case_id}/evidence/{evidence_id}/verify")
+    @policy("hr.evidence.verify", roles=ALL_STAFF)
     def verify_evidence(request: Request, case_id: str, evidence_id: str, user: Staff = Depends(staff)):
         c = _case_for(request, user, case_id)
         ev = next((e for e in c.evidence if e.evidence_id == evidence_id), None)
@@ -455,6 +501,7 @@ def build_hr_router() -> APIRouter:
                 "zkpVerified": bool(c.nullifier), "anchorStatus": status, "blockTimestamp": at}
 
     @r.get("/cases/{case_id}/related")
+    @policy("hr.cases.related", roles=ALL_STAFF)
     def related_cases(request: Request, case_id: str, user: Staff = Depends(staff)):
         """Incident Correlation + Repeat Allegation Intelligence for one case, over cases this user may access."""
         c = _case_for(request, user, case_id)
@@ -467,6 +514,7 @@ def build_hr_router() -> APIRouter:
                 "repeat": {**repeat, "case_ids": same_subject}}
 
     @r.get("/patterns")
+    @policy("hr.patterns.read", roles=ALL_STAFF)
     def patterns(request: Request, user: Staff = Depends(staff)):
         """Pattern Intelligence: repeat-subject clusters (structured reference) and correlated case pairs."""
         cases = [c for c in _store(request).cases.values() if can_access(user, c)]
@@ -488,6 +536,7 @@ def build_hr_router() -> APIRouter:
                 "limitation": "Patterns are review cues, not findings. Reports remain separate cases."}
 
     @r.post("/cases/{case_id}/resolve")
+    @policy("hr.cases.resolve", roles=INVESTIGATION_TEAM)
     def resolve(request: Request, case_id: str, body: ResolveIn, user: Staff = Depends(staff)):
         c = _case_for(request, user, case_id)
         if user.role not in ("assigned_investigator", "hr_reviewer", "administrator"):
@@ -509,6 +558,7 @@ def build_hr_router() -> APIRouter:
         return complaint_dto(request, c)
 
     @r.get("/insights")
+    @policy("hr.insights.read", roles=SUPERVISORY)
     def insights(request: Request, user: Staff = Depends(staff)):
         """Reflect & Reform: aggregate reporter feedback. Suppressed below k responses so no rating is attributable."""
         if user.role not in SUPERVISORY:
@@ -535,6 +585,7 @@ def build_hr_router() -> APIRouter:
                 "wouldReportAgainPct": round(100 * sum(r["would_report_again"] for r in refl) / n)}
 
     @r.get("/cases/{case_id}/export.pdf")
+    @policy("hr.cases.export", roles=EXPORT_ROLES)
     def export_pdf(request: Request, case_id: str, user: Staff = Depends(staff)):
         """Legal Evidence Package (M3's PDF generator): case record, challenge history, evidence manifest with hashes,
         and the Silent Audit trail with Polygon anchors, so a third party can re-verify it. The export is audited."""
@@ -581,6 +632,7 @@ def build_hr_router() -> APIRouter:
             "X-Export-Id": export_id, "X-Content-SHA256": content_sha256(pdf)})
 
     @r.get("/committee-pool")
+    @policy("hr.committee_pool.read", roles=ALL_STAFF)
     def pool(request: Request, pool_id: str | None = None, user: Staff = Depends(staff)):
         cases_ = list(_store(request).cases.values())
         out = []
@@ -596,5 +648,57 @@ def build_hr_router() -> APIRouter:
                         "assignmentStatus": "recused_conflict" if revoked else
                         ("active_assigned" if assigned else "available")})
         return out
+
+    @r.post("/staff-invitations", status_code=201)
+    @policy("hr.staff.invite", roles=HR_ADMIN)
+    def create_staff_invitation(request: Request, body: StaffInviteIn, user: Staff = Depends(staff)):
+        """Onboard staff by invitation only. The inviter selects the role; the invitee cannot assign one."""
+        repo = request.app.state.identity_repository
+        token = secrets.token_urlsafe(32)
+        created = time.time()
+        expires = created + float(request.app.state.staff_invite_ttl_seconds)
+        record = StaffInvitationRecord(
+            invitation_id=new_id("INV"), token_hash=token_hash(token), staff_id=body.staff_id,
+            subject=body.staff_id, name=body.name, role=body.role, title=body.title,
+            department=body.department, created_at=created, expires_at=expires)
+        try:
+            repo.create_staff_invitation(record)
+        except ValueError:
+            raise HTTPException(409, {"reason": "invite_exists", "message": "Try again with a new invite."}) from None
+        return {"invitation_id": record.invitation_id, "staff_id": record.staff_id, "role": record.role,
+                "expires_at": _iso(expires), "token": token}
+
+    @r.post("/onboarding/accept")
+    @policy("hr.onboarding.accept", public=True)
+    def accept_staff_invitation(request: Request, body: OnboardingAcceptIn):
+        """Redeem a single-use, expiring staff invitation. Role comes from the invitation record only."""
+        repo = request.app.state.identity_repository
+        try:
+            record = repo.consume_staff_invitation(token_hash(body.token), time.time())
+        except InvitationRejected as exc:
+            raise HTTPException(403, {"reason": exc.reason,
+                                      "message": "The invitation is invalid, expired, or already used."}) from None
+        profile = StaffRecord(staff_id=record.staff_id, subject=record.subject, name=record.name,
+                              role=record.role, title=record.title, department=record.department)
+        repo.save_staff(profile)
+        return {"staff": Staff(id=record.staff_id, name=record.name, role=record.role, title=record.title),
+                "role": record.role}
+
+    @r.post("/enrollment-invitations", status_code=201)
+    @policy("hr.enrollment.invite", roles=HR_ADMIN)
+    def issue_enrollment_invitation(request: Request, body: EnrollmentInviteIn, user: Staff = Depends(staff)):
+        """Issue a single-use, expiring employee ZK-enrollment code. The code is returned once."""
+        repo = request.app.state.identity_repository
+        token = secrets.token_urlsafe(24)
+        created = time.time()
+        expires = created + float(request.app.state.enroll_invite_ttl_seconds)
+        record = EnrollmentGrantRecord(grant_id=new_id("ENR"), token_hash=token_hash(token),
+                                       employee_ref=body.employee_ref, created_at=created, expires_at=expires)
+        try:
+            repo.create_enrollment_grant(record)
+        except ValueError:
+            raise HTTPException(409, {"reason": "grant_exists"}) from None
+        return {"grant_id": record.grant_id, "employee_ref": record.employee_ref,
+                "expires_at": _iso(expires), "enroll_code": token}
 
     return r

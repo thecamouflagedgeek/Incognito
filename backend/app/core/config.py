@@ -14,6 +14,11 @@ class Settings(BaseSettings):
     supabase_publishable_key: str | None = None
     supabase_secret_key: str | None = None
     supabase_jwt_secret: str | None = None
+    staff_jwks_url: str | None = None
+    staff_jwt_issuer: str | None = None
+    staff_jwt_audience: str = "authenticated"
+    staff_invite_ttl_seconds: int = 86400
+    enroll_invite_ttl_seconds: int = 86400
     supabase_storage_bucket: str = "incognito-evidence"
     encryption_key: str | None = None
     max_upload_bytes: int = 10 * 1024 * 1024
