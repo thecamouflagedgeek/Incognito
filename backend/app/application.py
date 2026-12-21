@@ -18,8 +18,10 @@ from __future__ import annotations
 import base64
 import logging
 import os
+import secrets
 import time
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -175,6 +177,9 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
         supabase_url and supabase_key and supabase_key != "replace_me")
 
     auth_config = StaffAuthConfig.from_env(env)
+    if app_env == "development":
+        # Random per-process secret: never configurable from the environment and never set in production.
+        auth_config = replace(auth_config, dev_token_secret=secrets.token_urlsafe(32))
 
     if is_prod:
         # Fail closed: required production configuration must be present. Never fall back to memory.

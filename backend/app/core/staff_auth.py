@@ -10,7 +10,8 @@
 from __future__ import annotations
 
 import secrets
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Any
 
@@ -19,6 +20,9 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel
 
 from app.repositories.identity import STAFF_ROLES
+
+DEV_TOKEN_ISSUER = "incognito-dev"
+DEV_TOKEN_TTL_SECONDS = 300
 
 
 class Staff(BaseModel):
@@ -34,6 +38,8 @@ class StaffAuthConfig:
     jwks_url: str | None = None
     issuer: str | None = None
     audience: str = "authenticated"
+    # Populated only for APP_ENV=development by create_app. Never read from environment in production.
+    dev_token_secret: str | None = None
 
     @classmethod
     def from_env(cls, env: dict[str, str]) -> "StaffAuthConfig":
@@ -61,39 +67,56 @@ def _unauthorized(reason: str = "staff_auth_required", message: str = "Valid sta
     return HTTPException(401, {"reason": reason, "message": message})
 
 
+def create_dev_token(subject: str, role: str, config: StaffAuthConfig,
+                     ttl_seconds: int = DEV_TOKEN_TTL_SECONDS) -> tuple[str, int]:
+    """Mint a short-lived HS256 development token. Requires a dev_token_secret (development only)."""
+    if not config.dev_token_secret:
+        raise RuntimeError("development tokens are disabled")
+    ttl = max(1, int(ttl_seconds))
+    now = int(time.time())
+    claims = {"sub": subject, "exp": now + ttl, "iat": now, "iss": DEV_TOKEN_ISSUER,
+              "aud": config.audience, "app_metadata": {"role": role}}
+    return jwt.encode(claims, config.dev_token_secret, algorithm="HS256"), ttl
+
+
 def verify_staff_token(token: str, config: StaffAuthConfig) -> dict[str, Any]:
     """Verify a Supabase Auth compatible JWT. Raises HTTPException(401) for any invalid token."""
     if not token:
         raise _unauthorized()
-    if not config.issuer:
+    if not config.issuer and not config.dev_token_secret:
         raise _unauthorized("auth_not_configured", "Staff auth issuer is not configured.")
     try:
         header = jwt.get_unverified_header(token)
-        alg = header.get("alg")
-        if config.jwt_secret:
-            # Explicit legacy configuration. Never allow algorithm switching to asymmetric/none.
-            if alg != "HS256":
-                raise jwt.InvalidTokenError("unsupported signing algorithm")
-            key, algorithms = config.jwt_secret, ["HS256"]
-        else:
-            if alg not in {"ES256", "RS256"}:
-                raise jwt.InvalidTokenError("unsupported signing algorithm")
-            if not config.jwks_url:
-                raise jwt.InvalidTokenError("jwks url not configured")
-            key = _jwks_client(config.jwks_url).get_signing_key_from_jwt(token).key
-            algorithms = [alg]
-        claims = jwt.decode(
-            token, key, algorithms=algorithms,
-            issuer=config.issuer, audience=config.audience,
-            options={"require": ["exp", "sub", "iss", "aud"]},
-        )
-    except HTTPException:
-        raise
     except Exception:
         raise _unauthorized("invalid_token", "The access token is missing, expired, or invalid.") from None
-    if not isinstance(claims.get("sub"), str) or not claims["sub"]:
-        raise _unauthorized("invalid_token", "The access token has no valid subject.")
-    return claims
+    alg = header.get("alg")
+    attempts: list[tuple[Any, str | None, list[str]]] = []
+    if config.jwt_secret:
+        # Explicit legacy configuration. Never allow algorithm switching to asymmetric/none.
+        if alg == "HS256":
+            attempts.append((config.jwt_secret, config.issuer, ["HS256"]))
+    elif config.jwks_url and config.issuer:
+        if alg in {"ES256", "RS256"}:
+            try:
+                key = _jwks_client(config.jwks_url).get_signing_key_from_jwt(token).key
+                attempts.append((key, config.issuer, [alg]))
+            except Exception:
+                attempts = []
+    if config.dev_token_secret and alg == "HS256":
+        attempts.append((config.dev_token_secret, DEV_TOKEN_ISSUER, ["HS256"]))
+    for key, issuer, algorithms in attempts:
+        try:
+            claims = jwt.decode(
+                token, key, algorithms=algorithms,
+                issuer=issuer, audience=config.audience,
+                options={"require": ["exp", "sub", "iss", "aud"]},
+            )
+        except Exception:
+            continue
+        if not isinstance(claims.get("sub"), str) or not claims["sub"]:
+            raise _unauthorized("invalid_token", "The access token has no valid subject.")
+        return claims
+    raise _unauthorized("invalid_token", "The access token is missing, expired, or invalid.")
 
 
 def role_from_claims(claims: dict[str, Any]) -> str | None:
@@ -132,7 +155,11 @@ def authenticate_staff(request: Request) -> Staff:
         scheme, _, token = authorization.partition(" ")
         if scheme.lower() != "bearer" or not token.strip():
             raise _unauthorized("invalid_token", "Use a Bearer access token.")
-        claims = verify_staff_token(token.strip(), request.app.state.staff_auth)
+        config = request.app.state.staff_auth
+        if getattr(request.app.state, "app_env", "production") != "development" and config.dev_token_secret:
+            # Defense in depth: even a misconfigured production app never accepts the development signing secret.
+            config = replace(config, dev_token_secret=None)
+        claims = verify_staff_token(token.strip(), config)
         user = resolve_staff(claims, request.app.state.identity_repository,
                              getattr(request.app.state, "app_env", "production"))
         request.state._staff_user = user
