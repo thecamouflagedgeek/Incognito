@@ -28,3 +28,4 @@ backend/models-cache/
 .vault_dev/
 backend/.vault_dev/
 .secrets/
+.gradle/
