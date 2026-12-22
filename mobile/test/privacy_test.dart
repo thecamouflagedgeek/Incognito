@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,37 @@ import 'package:mobile/privacy/detector.dart';
 import 'package:mobile/privacy/review.dart';
 
 void main() {
+  test('OCR excerpts mask sensitive content and retain a review warning', () {
+    final findings = inspectText(
+      'Contact jane@example.org or 9876543210.',
+      ocr: true,
+    );
+    expect(
+      findings,
+      containsAll(['OCR: Email', 'OCR: Phone or personal number']),
+    );
+    expect(findings.join(), contains('Contact [redacted] or [redacted].'));
+    expect(findings.join(), isNot(contains('jane')));
+    expect(findings.join(), isNot(contains('9876543210')));
+  });
+
+  test('a changed or missing attachment fails preflight', () async {
+    final dir = await Directory.systemTemp.createTemp('privacy-check-');
+    final file = File('${dir.path}/synthetic.txt');
+    addTearDown(() async {
+      if (await file.exists()) await file.delete();
+      await dir.delete();
+    });
+    final original = utf8.encode('fixture');
+    await file.writeAsBytes(original);
+    final digest = evidenceDigest(original);
+    expect(await matchesReview(file, digest), isTrue);
+    await file.writeAsString('changed');
+    expect(await matchesReview(file, digest), isFalse);
+    await file.delete();
+    expect(await matchesReview(file, digest), isFalse);
+  });
+
   test('PII and contextual clues are masked without changing the draft', () {
     const draft =
         'My name is Jane Doe. Email jane@example.org, +91 98765 43210. '

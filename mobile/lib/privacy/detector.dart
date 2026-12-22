@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
@@ -86,6 +87,32 @@ String neutralName(String name, int index) {
 
 String evidenceDigest(Uint8List bytes) => sha256.convert(bytes).toString();
 
+Future<bool> matchesReview(File file, String? digest) async {
+  if (digest == null) return false;
+  try {
+    final length = await file.length();
+    if (length == 0 || length > 20 * 1024 * 1024) return false;
+    return (await sha256.bind(file.openRead()).single).toString() == digest;
+  } on FileSystemException {
+    return false;
+  }
+}
+
+// Keep only a short local excerpt. Never replace the original bytes with OCR output.
+Set<String> inspectText(String text, {bool ocr = false}) {
+  final scan = PrivacyScan(text);
+  if (scan.labels.isEmpty) return <String>{};
+  final clean = PrivacyScan(scan.redacted);
+  final masked = clean.redacted;
+  final start = (masked.indexOf('[redacted]') - 55).clamp(0, masked.length);
+  final end = (start + 160).clamp(0, masked.length);
+  return {
+    for (final label in scan.labels) ocr ? 'OCR: $label' : label,
+    for (final label in clean.labels) 'Check again: $label',
+    'Suggested excerpt only (file unchanged)\n${masked.substring(start, end)}',
+  };
+}
+
 // TIFF IFD0 offsets are relative to the EXIF header.
 bool _gps(ByteData data, int base) {
   if (base < 0 || base + 8 > data.lengthInBytes) return false;
@@ -107,7 +134,7 @@ Set<String> inspectContent(Uint8List bytes, String mime) {
     if (bytes.length > 256 * 1024) {
       return {'Large text file cannot be fully scanned'};
     }
-    return PrivacyScan(utf8.decode(bytes)).labels;
+    return inspectText(utf8.decode(bytes));
   }
   final raw = latin1.decode(bytes);
   final flags = <String>{};

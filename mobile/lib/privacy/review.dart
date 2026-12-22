@@ -92,13 +92,13 @@ Future<Review?> reviewPrivacy(
           if (recognized == null || recognized.trim().isEmpty) {
             issues.add('Unreadable or no OCR text. Check manually');
           } else {
-            issues.addAll(PrivacyScan(recognized).labels.map((v) => 'OCR: $v'));
+            issues.addAll(inspectText(recognized, ocr: true));
           }
         } catch (_) {
           issues.add('OCR unavailable. Check manually');
         }
       }
-      if (issues.isNotEmpty) warnings.add('Unresolved · ${issues.join(' · ')}');
+      if (issues.isNotEmpty) warnings.add('Unresolved · ${issues.join('\n')}');
     } catch (_) {
       blocked = true;
       warnings.add(

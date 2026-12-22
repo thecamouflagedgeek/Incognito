@@ -218,7 +218,7 @@ class LiveRepository implements EmployeeRepository, StoryReportRepository {
   }) async {
     if (reviewedHashes != null) {
       for (final f in files) {
-        if (!reviewedHashes.containsKey(f.path) || !await File(f.path).exists()) {
+        if (!await matchesReview(File(f.path), reviewedHashes[f.path])) {
           throw ApiFailure('evidence_changed');
         }
       }
