@@ -154,7 +154,22 @@ def build_stub_services(settings: ChainSettings, store: StubStore, offline: bool
         sender = TxSender(w3, settings.relayer_private_key, settings.min_priority_gwei)
         semaphore = SemaphoreClient(w3, sender, settings.semaphore_address)
         registry = RegistryClient(w3, sender, settings.registry_address)
-        zk_repo, audit_repo = PostgresZkRepository(settings.database_url), PostgresAuditRepository(settings.database_url)
+        zk_repo = PostgresZkRepository(settings.database_url)
+        if store.supabase is None and not store.persistence_down:
+            audit_repo = PostgresAuditRepository(settings.database_url)
+        else:
+            # Supabase holds the canonical audit_events table; the 0040 layout does not exist there.
+            try:
+                if store.supabase is None:
+                    raise PersistenceError("no database connection")
+                audit_repo = SupabaseAuditRepository(store.supabase, {report_row_id(c): c for c in store.cases},
+                                                     real_chain=True)
+                if audit_repo.skipped:
+                    store.persistence_problems.append(f"audit_events: {audit_repo.skipped} malformed row(s) skipped")
+            except PersistenceError:
+                audit_repo = UnavailableAuditRepository()
+                store.persistence_down = store.persistence_down or "audit log unavailable at startup"
+                store.persistence_problems.append("audit_events: could not be read")
         group_id = settings.group_id
     loaders = {"complaint_submitted": store.complaint_bytes, "evidence_sealed": store.evidence_bytes,
                "inbox_message": store.message_bytes}
