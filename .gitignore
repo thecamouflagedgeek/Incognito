@@ -25,3 +25,5 @@ backend/models-cache/
 .stub_state.json.*
 *.stub_state.json
 *.stub_state.json.*
+backend/tests/integration/.test-artifacts-*.json
+backend/tests/integration/.test-artifacts-*.tmp
