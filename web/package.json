@@ -9,6 +9,7 @@
     "lint": "oxlint src",
     "preview": "vite preview",
     "test:browser": "node test/auto-refresh.mjs",
+    "test:auth-refresh": "node test/api-auth-refresh.mjs",
     "test:vault": "node --experimental-transform-types test/vault-vectors.test.mjs"
   },
   "dependencies": {

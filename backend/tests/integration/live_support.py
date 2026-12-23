@@ -43,7 +43,7 @@ RUN_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 REPORT_MARKER_RE = re.compile(r"^ZZTEST-[0-9a-f]{8,32}-[A-Za-z0-9_-]+$")
 IDENTITY_MARKER_RE = re.compile(r"^zztest-[0-9a-f]{8,32}-[A-Za-z0-9_-]+$")
 STORAGE_PATH_RE = re.compile(
-    r"^reports/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/.+$"
+    r"^(?:reports|vault)/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/.+$"
 )
 PAGE_SIZE = 100
 STORAGE_PAGE_SIZE = 100
@@ -382,8 +382,9 @@ def preflight_live_state(client, config: LiveConfig) -> dict:
                 "refusing to write integration data")
         if table == "evidence_items":
             bad_paths = [r for r in rows
-                         if not str(r.get("storage_object_path") or "").startswith(
-                             f"reports/{r.get(report_col)}/")]
+                         if not any(str(r.get("storage_object_path") or "").startswith(prefix)
+                                    for prefix in (f"reports/{r.get(report_col)}/",
+                                                   f"vault/{r.get(report_col)}/"))]
             if bad_paths:
                 raise PreflightError(
                     "public.evidence_items contains a storage path outside reports/<report_id>/; "
