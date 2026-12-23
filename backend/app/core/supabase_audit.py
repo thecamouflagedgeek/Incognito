@@ -26,6 +26,7 @@ class SupabaseAuditRepository:
         self._lock = threading.Lock()  # anchor bookkeeping only; PostgreSQL owns event sequencing
         self._case_ids = dict(case_ids)
         self.skipped = 0
+        history, really_anchored = set(), set()
         rows = repo._run(repo.client.table("audit_events").select(_EVENT_COLS), "load audit events")
         for row in rows:
             case_id = self._case_ids.get(row["report_id"])
@@ -35,6 +36,13 @@ class SupabaseAuditRepository:
                 self._row_to_event(case_id, row)
             except Exception:
                 self.skipped += 1
+                continue
+            history.add(case_id)
+            if row["event_type"] == ANCHOR_EVENT and row.get("blockchain_tx_hash"):
+                really_anchored.add(case_id)
+        # On a real chain, never back-anchor history that was written without one (offline test
+        # cases): it costs gas and adds permanent rows to records nobody asked to publish.
+        self._never_anchor = history - really_anchored if real_chain else set()
 
     @staticmethod
     def _row_to_event(case_id: str, row: dict) -> AuditEvent | AnchorRecord:
@@ -98,6 +106,8 @@ class SupabaseAuditRepository:
             events = self._persisted_events(case_id)
             seq, prev = (events[-1].seq + 1, events[-1].entry_hash) if events else (1, ZERO)
             event = build(seq, prev)
+            # Cases filed after startup must be picked up by the anchorer too.
+            self._case_ids[report_row_id(case_id)] = case_id
             try:
                 self._append_row({
                     "report_id": report_row_id(case_id), "event_type": event.event_type,
@@ -122,7 +132,9 @@ class SupabaseAuditRepository:
 
     def unanchored_heads(self) -> list[tuple[str, int, str]]:
         out = []
-        for case_id in self._case_ids.values():
+        for case_id in list(self._case_ids.values()):
+            if case_id in self._never_anchor:
+                continue
             try:
                 events, anchors = self._persisted_events(case_id), self._persisted_anchors(case_id)
             except PersistenceError:
