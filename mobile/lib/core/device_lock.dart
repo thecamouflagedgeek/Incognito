@@ -70,47 +70,54 @@ class _DeviceLockState extends State<DeviceLock> with WidgetsBindingObserver {
     }
   }
 
+  // The child stays mounted while locked: replacing it would discard the
+  // screen the user was on and anything they had typed.
   @override
-  Widget build(BuildContext context) => locked
-      ? Material(
-          color: const Color(0xFFF4F3FC),
-          child: SafeArea(
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(32),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.fingerprint,
-                      size: 72,
-                      color: Color(0xFF8E4DDF),
-                    ),
-                    const SizedBox(height: 24),
-                    const Text('Your workspace is locked.'),
-                    if (message != null) Text(message!),
-                    const SizedBox(height: 24),
-                    FilledButton(
-                      onPressed: busy ? null : unlock,
-                      child: Text(busy ? 'Unlocking…' : 'Unlock'),
-                    ),
-                    TextButton(
-                      onPressed: busy
-                          ? null
-                          : () async {
-                              await const FlutterSecureStorage().delete(
-                                key: 'biometric_enabled',
-                              );
-                              widget.onClear();
-                              if (mounted) setState(() => locked = false);
-                            },
-                      child: const Text('Clear session and start again'),
-                    ),
-                  ],
-                ),
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      Offstage(
+        offstage: locked,
+        child: ExcludeFocus(excluding: locked, child: widget.child),
+      ),
+      if (locked) _lockScreen(),
+    ],
+  );
+
+  Widget _lockScreen() => Material(
+    color: const Color(0xFFF4F3FC),
+    child: SafeArea(
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.fingerprint, size: 72, color: Color(0xFF8E4DDF)),
+              const SizedBox(height: 24),
+              const Text('Your workspace is locked.'),
+              if (message != null) Text(message!),
+              const SizedBox(height: 24),
+              FilledButton(
+                onPressed: busy ? null : unlock,
+                child: Text(busy ? 'Unlocking…' : 'Unlock'),
               ),
-            ),
+              TextButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        await const FlutterSecureStorage().delete(
+                          key: 'biometric_enabled',
+                        );
+                        widget.onClear();
+                        if (mounted) setState(() => locked = false);
+                      },
+                child: const Text('Clear session and start again'),
+              ),
+            ],
           ),
-        )
-      : widget.child;
+        ),
+      ),
+    ),
+  );
 }
