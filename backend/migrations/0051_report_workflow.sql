@@ -1,4 +1,9 @@
 -- ==============================================================================
+-- SUPERSEDED PROPOSAL — DO NOT APPLY.
+-- The canonical report_workflow table is defined in 0053_supabase_reconciliation.sql.
+-- Kept for history only; applying this file as well would duplicate the definition.
+-- ==============================================================================
+-- ==============================================================================
 -- INCOGNITO 0051 (PROPOSAL — review before applying; not applied anywhere)
 -- One additive table for workflow state the canonical schema has no column for.
 --

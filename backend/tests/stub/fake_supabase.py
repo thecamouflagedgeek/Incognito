@@ -60,6 +60,14 @@ class Result:
     data: list
 
 
+class RpcQuery:
+    def __init__(self, db: "FakeSupabase", name: str, params: dict):
+        self.db, self.name, self.params = db, name, params
+
+    def execute(self):
+        return Result(self.db._execute_rpc(self.name, self.params))
+
+
 class Query:
     def __init__(self, db: "FakeSupabase", table: str):
         self.db, self.table, self.op, self.payload, self.filters, self.on_conflict = db, table, "select", None, [], None
@@ -135,11 +143,108 @@ class FakeSupabase:
         self.fail_on: set[str] = set()
         self.storage = Storage(self)
         self._serial = 0
+        self.rpc_calls: list[str] = []
 
     def table(self, name):
         if name not in COLUMNS:
             raise DbError(f'relation "{name}" does not exist')
         return Query(self, name)
+
+    def rpc(self, name, params=None):
+        return RpcQuery(self, name, params or {})
+
+    # ---- service-role RPCs (mirrors the database functions) -------------------------------------------------------
+
+    def _execute_rpc(self, name, p):
+        self.rpc_calls.append(name)
+        if name == "save_report_atomic":
+            return self._rpc_save_report_atomic(p)
+        if name == "append_audit_event":
+            return self._rpc_append_audit_event(p)
+        raise DbError(f'function "{name}" does not exist')
+
+    def _rpc_save_report_atomic(self, p):
+        if "reports" in self.fail_on or "report_workflow" in self.fail_on:
+            raise DbError("relation unavailable")
+        for key in ("p_report_id", "p_public_reference", "p_token_hash"):
+            if not p.get(key):
+                raise DbError("report_invalid")
+        reports_snapshot = copy.deepcopy(self.rows["reports"])
+        workflow_snapshot = copy.deepcopy(self.rows["report_workflow"])
+        try:
+            self._execute(self.table("reports").upsert({
+                "id": p["p_report_id"],
+                "public_reference": p["p_public_reference"],
+                "category": p["p_category"],
+                "summary_ciphertext": p["p_summary_ciphertext"],
+                "description_ciphertext": p["p_description_ciphertext"],
+                "severity": p["p_severity"],
+                "status": p["p_status"],
+                "updated_at": "2026-10-11T00:00:00+00:00",
+            }, on_conflict="id"))
+            self._execute(self.table("report_workflow").upsert({
+                "report_id": p["p_report_id"],
+                "lifecycle_stage": p["p_lifecycle_stage"],
+                "token_hash": p["p_token_hash"],
+                "state_ciphertext": p["p_state_ciphertext"],
+                "updated_at": "2026-10-11T00:00:00+00:00",
+            }, on_conflict="report_id"))
+        except Exception:
+            self.rows["reports"] = reports_snapshot
+            self.rows["report_workflow"] = workflow_snapshot
+            raise
+        return None
+
+    def _rpc_append_audit_event(self, p):
+        if "audit_events" in self.fail_on:
+            raise DbError("relation unavailable")
+        report_id = p.get("p_report_id")
+        event_type = p.get("p_event_type")
+        actor_role = p.get("p_actor_role")
+        event_hash = p.get("p_event_hash")
+        if not report_id or not event_type or not actor_role or not event_hash:
+            raise DbError("audit_event_invalid")
+        rows = self.rows["audit_events"]
+        existing = next((r for r in rows if r["report_id"] == report_id
+                         and r["event_type"] == event_type and r["event_hash"] == event_hash), None)
+        if existing is not None:
+            return existing["id"]
+        metadata = p.get("p_metadata") or {}
+        previous_hash = p.get("p_previous_hash")
+        if event_type != "chain_anchor":
+            raw_seq = metadata.get("seq")
+            if not isinstance(raw_seq, (int, str)) or not str(raw_seq).isdigit():
+                raise DbError("audit_sequence_invalid")
+            seq = int(raw_seq)
+            chain = [r for r in rows if r["report_id"] == report_id and r["event_type"] != "chain_anchor"
+                     and isinstance((r.get("metadata") or {}).get("seq"), (int, str))
+                     and str((r.get("metadata") or {}).get("seq")).isdigit()]
+            if chain:
+                head = max(chain, key=lambda r: int((r.get("metadata") or {})["seq"]))
+                if seq != int(head["metadata"]["seq"]) + 1:
+                    raise DbError("audit_sequence_conflict")
+                if previous_hash != head["event_hash"]:
+                    raise DbError("audit_chain_conflict")
+            else:
+                if seq != 1:
+                    raise DbError("audit_sequence_conflict")
+                if previous_hash != "0x" + "0" * 64:
+                    raise DbError("audit_chain_conflict")
+            for r in chain:
+                if r.get("previous_hash") == previous_hash:
+                    raise DbError("audit_chain_conflict")
+                if str((r.get("metadata") or {}).get("seq")) == str(seq):
+                    raise DbError("audit_sequence_conflict")
+        inserted = self._execute(self.table("audit_events").insert({
+            "report_id": report_id,
+            "event_type": event_type,
+            "actor_role": actor_role,
+            "metadata": metadata,
+            "previous_hash": previous_hash,
+            "event_hash": event_hash,
+            "blockchain_tx_hash": p.get("p_blockchain_tx_hash"),
+        }))
+        return inserted[0]["id"]
 
     # ---- enforcement ----------------------------------------------------------------------------------------------
 

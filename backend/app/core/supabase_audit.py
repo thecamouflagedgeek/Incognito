@@ -57,19 +57,30 @@ class SupabaseAuditRepository:
                 case_id, int(m["seq"]), r["event_type"], m["envelope"], m["salt"], m["commitment"],
                 r["previous_hash"], r["event_hash"]))
 
-    def _insert(self, row: dict, what: str) -> None:
-        self._repo._run(self._repo.client.table("audit_events").insert(row), what)
+    def _append_event(self, row: dict, what: str) -> None:
+        # Every audit write goes through the INSERT-only append RPC: it serializes concurrent writers per report,
+        # validates the next sequence/hash against the database head, and is idempotent for retried events.
+        self._repo._rpc("append_audit_event", {
+            "p_report_id": row["report_id"],
+            "p_event_type": row["event_type"],
+            "p_actor_role": row["actor_role"],
+            "p_metadata": row["metadata"],
+            "p_previous_hash": row["previous_hash"],
+            "p_event_hash": row["event_hash"],
+            "p_blockchain_tx_hash": row["blockchain_tx_hash"],
+        }, what)
 
     def append(self, case_id: str, build: Builder) -> AuditEvent:
         with self._lock:
             chain = self._events.setdefault(case_id, [])
             seq, prev = (chain[-1].seq + 1, chain[-1].entry_hash) if chain else (1, "0x" + "00" * 32)
             event = build(seq, prev)
-            self._insert({
+            self._append_event({
                 "report_id": report_row_id(case_id), "event_type": event.event_type, "actor_role": "system",
                 "metadata": {"seq": event.seq, "salt": event.salt, "commitment": event.commitment,
                              "envelope": event.payload},
                 "previous_hash": event.prev_hash, "event_hash": event.entry_hash,
+                "blockchain_tx_hash": None,
             }, f"append audit event {event.event_type}")
             chain.append(event)
             return event
@@ -87,7 +98,7 @@ class SupabaseAuditRepository:
 
     def save_anchor(self, rec: AnchorRecord) -> None:
         with self._lock:
-            self._insert({
+            self._append_event({
                 "report_id": report_row_id(rec.case_id), "event_type": ANCHOR_EVENT, "actor_role": "system",
                 "metadata": {"seq": rec.seq, "block_number": rec.block_number,
                              **({} if self._real_chain else {"offline_test_chain": True})},

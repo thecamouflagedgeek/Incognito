@@ -3,8 +3,9 @@
 - **Date:** 2026-12-21
 - **Scope:** Read-only reconciliation of the live Supabase schema against `backend/migrations/0050_supabase_persistence.sql`, `backend/app/core/supabase_repo.py`, `backend/app/core/supabase_audit.py`, and the persistence needs of `backend/app/repositories/identity.py`.
 - **Project:** single Supabase project `mmshnhvvxujzbkehooqo` (project-scoped MCP; no account-level project tools exposed).
-- **Branch:** `feat/backend-auth-consolidation`
-- **Result:** No missing columns in the seven existing canonical tables. The blocking mismatch is that `public.report_workflow` (proposed in 0051) does not exist live. Six FK-covering indexes are missing, `audit_events` is mutable by `service_role` despite the append-only intent, and staff/identity persistence tables do not exist. A proposed additive migration is at `backend/migrations/0052_supabase_reconciliation_proposal.sql`; it was **not applied**.
+- **Branch:** `feat/supabase-persistence` (remediation applied 2026-12-21)
+- **Result (initial audit):** No missing columns in the seven existing canonical tables. The blocking mismatch was that `public.report_workflow` (proposed in 0051) did not exist live. Six FK-covering indexes were missing, `audit_events` was mutable by `service_role` despite the append-only intent, and staff/identity persistence tables did not exist.
+- **Result (current):** Remediated by applying `0053_supabase_reconciliation.sql`, `0054_private_identity.sql`, and `0055_chain_persistence.sql` through the supported Supabase migration mechanism. See section 9 for the issue register, applied-migration evidence, access model, residual platform risks, manual Supabase Auth steps, and blockchain follow-ups. `0040_chain.sql`, `0051_report_workflow.sql`, and `0052_supabase_reconciliation_proposal.sql` are historical and must not be applied.
 
 ## 1. Read-only safety gate
 
@@ -739,3 +740,116 @@ where n.nspname in ('public', 'storage')
   )
 order by n.nspname, c.relname;
 ```
+
+## 9. Remediation applied (2026-12-21)
+
+### 9.1 Issue register
+
+| ID | Finding | Resolution | Status / evidence |
+|---|---|---|---|
+| C1 | Blocking schema mismatch: `public.report_workflow` absent live; 0051/0052 duplicated conflicting proposals | Canonical `public.report_workflow` created in 0053 with PK/FK (`ON DELETE RESTRICT`), lifecycle CHECK, lowercase 64-hex `token_hash` CHECK, unique token index, RLS enabled, service-role-only DML. 0051/0052 marked **SUPERSEDED — DO NOT APPLY** without rewriting history. | Resolved; live metadata shows table, FK, CHECKs, unique index and RLS. |
+| C2 | `audit_events` mutable by `service_role`; no fork/serialization protection; non-atomic writers | 0053 adds BEFORE UPDATE/DELETE row trigger, BEFORE TRUNCATE statement trigger, revokes UPDATE/DELETE/TRUNCATE/REFERENCES/TRIGGER/MAINTAIN from `service_role`, retains only SELECT/INSERT, adds unique indexes `(report_id, previous_hash)`, `(report_id, (metadata->>'seq'))`, `(report_id, event_hash)` excluding `chain_anchor`, hash-format CHECKs, and serialized idempotent `append_audit_event` RPC (advisory xact lock per report, DB head validation, pure INSERT). All backend writers (`append` and `save_anchor`) use the RPC. | Resolved; triggers, indexes, privileges and RPC verified live; backend tests cover RPC usage and idempotency. |
+| H1 | Staff identity PII and invitation state had no durable schema; auth trusted JWT role claims, fell back to `get_staff`, and did not reject disabled staff | 0054 creates non-exposed `incognito_private` schema/tables and service-role-only RPCs. Backend `staff_auth` resolves only from verified `sub` via `get_staff_by_subject`; role comes solely from the stored record; token role/user_metadata claims are ignored; `disabled_at` is checked on every request (JWT and development stand-in). Profile ciphertext uses AES-256-GCM with AAD `staff:<staff_id>:<field>`. Production auto-wires `SupabaseIdentityRepository` and fails closed if config/key/client fails. | Resolved; metadata verified; focused tests cover claim ignoring, disabled rejection, UUID production subject and auto-wiring. |
+| H2 | Invitation acceptance was non-atomic, not JWT-bound, and lacked email/subject binding, atomic single-use, revocation and persistent expiry enforcement | 0054 stores only lowercase SHA-256 token hashes, normalized `invited_email` (lower/trim CHECK), optional UUID `bound_auth_subject`, `created_by`, `expires_at`, `revoked_at`, `used_at`; partial unique index enforces at most one open invitation per staff; history is preserved. `accept_staff_invitation(token_hash, sub, email)` verifies hash, expiry on DB clock, revocation, single-use, bound subject, and normalized email, locks the invitation `FOR UPDATE`, consumes atomically, performs plain INSERT (never upsert) with rollback on any failure, pins `search_path=pg_catalog`, and is granted only to `service_role`. `/hr/onboarding/accept` requires a verified Bearer JWT, takes subject only from `sub`, never accepts a client `staff_id`/role, and looks up confirmed email through the trusted Auth admin path. | Resolved; RPC signature/privileges verified; tests cover single use, expiry, revocation, subject/email mismatch, missing trusted email fail-closed. |
+| H3 | Enrollment grants linked employee identity to consumed enrollment and exact timing; risk of correlating invite code with Semaphore commitment | 0054 `consume_enrollment_grant` uses DB clock for expiry/single-use, nulls `employee_ref`, and stores only an hour-truncated `consumed_at_bucket`; token hashes only. Backend never logs invite code with commitment. On-chain batching/delay remains a documented follow-up (section 9.7) because relayer/contracts were out of scope. | DB/backend portion resolved and tested; on-chain timing mitigation pending external blockchain work. |
+| H4 | Report + workflow save was two independent upserts; failures could leave partial state | 0053 adds `save_report_atomic(...)` `SECURITY DEFINER` RPC (pinned `search_path=pg_catalog`) upserting `reports` and `report_workflow` in one transaction; `SupabaseRepository.save_report` calls it. `FakeSupabase` mirrors rollback semantics. DB failures raise `PersistenceError` and never report success. | Resolved; RPC privileges verified; tests cover RPC use and rollback/no partial report on failure. |
+| M1 | Six FK-covering indexes missing | 0053 adds `evidence_items(report_id)`, `committee_challenges(report_id)`, `witness_invitations(report_id)`, `investigation_messages(report_id, created_at)`, `audit_events(report_id)`, `incident_correlations(report_id_b)`. `incident_correlations(report_id_a)` was already the leading column of its UNIQUE index. | Resolved; indexes verified live. |
+| M2 | Over-broad table/default privileges (`MAINTAIN`, `TRUNCATE`, `REFERENCES`, `TRIGGER`, wide client grants) | 0053 revokes those from `service_role` on canonical tables, revokes all canonical/private/chain table access from `public`/`anon`/`authenticated`, and tightens `postgres` default privileges in `public` for future tables/sequences/functions. Residual `supabase_admin` defaults documented in 9.6. | Resolved for `postgres`-owned objects; platform-owned defaults remain a documented follow-up. |
+| M3 | Legacy `0040_chain.sql` conflicted with canonical `audit_events` and was unapplied | 0055 carries only the verified `zk_members`/`zk_nullifiers` subset needed by `PostgresZkRepository`, with PK/unique nullifier and RLS enabled/no client grants; 0040 header marks the whole file legacy/partial and not to be applied. Nullifier uniqueness is via existing PK with no changed proof interface. | Resolved; tables/RLS/privileges verified; no blockchain code touched. |
+| M4 | Duplicate proposal `report_workflow` definitions across 0051/0052/0053 | 0051 and 0052 headers marked **SUPERSEDED — DO NOT APPLY**, history preserved; 0053 is the single applied definition. | Resolved. |
+| M5 | `rls_auto_enable()` security-advisor concern | Inspected: pins `search_path=pg_catalog`, attached to platform event trigger `ensure_rls` (`ddl_command_end`) to auto-enable RLS on new `public` tables. EXECUTE grants left intact intentionally because revoking could break future DDL and event triggers are not directly client-invokable functions; documented rather than changed. | Accepted/documented residual. |
+| M6 | DB role CHECK must match application `STAFF_ROLES` | `incognito_private.staff_identities.role` and `staff_invitations.role` CHECK exactly `hr_reviewer`, `assigned_investigator`, `committee_member`, `independent_reviewer`, `administrator`; backend uses the same `STAFF_ROLES` set and validates records. | Resolved; verified in migration and code. |
+| M7 | Inconsistent hash/subject validation | Token hashes standardized as lowercase 64-hex SHA-256 (`^[0-9a-f]{64}$`) in DB CHECKs, RPC guards, backend regexes and token generation; auth subjects normalized lowercase/trimmed with UUID regex; production rejects non-UUID `sub`; invitation email normalized lower/trim. | Resolved; tests cover normalization and rejection. |
+| M8 | AES-GCM AAD must bind report/record identity and field purpose | Verified `EncryptionService` uses AAD `<record_type>:<record_id>:<field_name>`; report summary/description/workflow state and all other sensitive fields pass record id and specific field name (`report:<id>:summary`, `report:<id>:description`, `workflow:<id>:state`, `staff:<id>:name`, etc.); ciphertext cannot be moved across records or fields. | Resolved/verified with focused tests (including staff-field AAD mismatch). |
+| M9 | Minimize/restrict/encrypt PII | `incognito_private` schema is not exposed through the Data API; `anon`/`authenticated`/`service_role` have no schema/table privileges; only service-role SECURITY DEFINER RPCs access tables; staff name/title/department stored encrypted; tokens stored as hashes only; enrollment grants scrub `employee_ref`. | Resolved; metadata verified live. |
+| M10 | Retention/anonymization needed without inventing legal rules or auto-deleting audit | Proposal documented in 9.8; no automatic deletion implemented, audit events remain append-only and retained. | Documented; no destructive behavior added. |
+| M11 | Nullability tightening / payload inspection | All canonical, private, identity and chain tables were empty (0 rows) at migration time, so no payload conflicts were present. Nullability/format checks added in additive migrations and validated (audit hash format validated when no offending rows existed; private table constraints enforce required fields for new writes). No column was dropped/retyped. | Verified; metadata-only checks. |
+
+### 9.2 Final migration order and applied confirmation
+
+Canonical apply order (only these three were applied):
+
+1. `backend/migrations/0053_supabase_reconciliation.sql`
+2. `backend/migrations/0054_private_identity.sql`
+3. `backend/migrations/0055_chain_persistence.sql`
+
+Applied through the supported Supabase migration mechanism (recorded in `supabase_migrations.schema_migrations`; that schema was never edited manually):
+
+| Applied version | Name |
+|---|---|
+| `20261221171515` | `incognito_0053_supabase_reconciliation` |
+| `20261221171616` | `incognito_0054_private_identity` |
+| `20261221171621` | `incognito_0055_chain_persistence` |
+
+Not applied (must not be applied): `0040_chain.sql` (legacy/partial), `0051_report_workflow.sql` (superseded), `0052_supabase_reconciliation_proposal.sql` (superseded). `0050_supabase_persistence.sql` is verification-only.
+
+### 9.3 Live metadata verification
+
+Verified after each migration and again after 0055:
+
+- `public` tables: `reports`, `report_workflow`, `evidence_items`, `committee_challenges`, `witness_invitations`, `investigation_messages`, `audit_events`, `incident_correlations`, `zk_members`, `zk_nullifiers`.
+- Private tables: `incognito_private.staff_identities`, `incognito_private.staff_invitations`, `incognito_private.enrollment_grants`.
+- RLS enabled on all 13 public/private tables; zero RLS policies exist (deny-by-default for API clients).
+- `audit_events` has `audit_events_append_only` (`BEFORE UPDATE OR DELETE`, per row) and `audit_events_no_truncate` (`BEFORE TRUNCATE`, per statement); `service_role` privileges on it are exactly `INSERT, SELECT`; chain indexes `audit_events_report_prev_hash_key`, `audit_events_report_seq_key` on `(report_id, (metadata->>'seq'))`, and `audit_events_report_event_hash_key` exist and exclude `chain_anchor`.
+- Six FK indexes plus `audit_events_report_id_idx` and chain indexes exist.
+- `append_audit_event`, `save_report_atomic` (public) and private RPCs (`resolve_staff_identity`, `get_staff_identity`, `save_staff_identity`, `set_staff_disabled`, `create_staff_invitation`, `revoke_staff_invitation`, `accept_staff_invitation`, `create_enrollment_grant`, `consume_enrollment_grant`) are SECURITY DEFINER with `search_path=pg_catalog`; EXECUTE is granted only to `service_role` (revoked from PUBLIC/anon/authenticated).
+- `incognito_private` has no USAGE or direct table grants for `anon`, `authenticated`, or `service_role`.
+- `zk_members`/`zk_nullifiers` have no client `service_role` grants; chain code uses its direct database connection.
+- Canonical/private/chain tables were verified to have 0 rows where checked before/after migration; no synthetic production records were inserted.
+- `evidence_items`/Storage bucket `incognito-evidence` remains private with 10 MiB limit and allowed MIME types; no public Storage policy was created.
+
+### 9.4 Access model
+
+- **API clients (`anon`, `authenticated`)**: no privileges on canonical or private tables, no RLS policies (default deny), no private schema usage, no Storage policies. Direct Data API access cannot read/write reports, identity, invitations, audit or evidence.
+- **Backend (`service_role`, server-side only)**: has `rolbypassrls=true` intentionally, receives only required DML on canonical tables, and is the only role allowed to execute the SECURITY DEFINER RPCs. Backend performs authentication/authorization before any query.
+- **Identity/invitation/enrollment data**: stored only in `incognito_private`; reachable only through `public` SECURITY DEFINER RPCs with pinned `search_path=pg_catalog` and schema-qualified table references. Tokens are stored only as SHA-256 lowercase hex hashes; staff profile fields are AES-256-GCM ciphertext with AAD bound to staff id and field purpose.
+- **Audit events**: INSERT/SELECT only for `service_role`; UPDATE/DELETE/TRUNCATE blocked by both triggers and revoked privileges; writes go through `append_audit_event` which serializes per-report writers and is idempotent for retried `(report_id, event_type, event_hash)`, with anchors stored as separate `chain_anchor` rows.
+- **Chain data (`zk_members`, `zk_nullifiers`)**: accessed directly by the chain repository using `DATABASE_URL`; not exposed through PostgREST/service role. Nullifier uniqueness is the existing primary key, preserving the current `ZkRepository` interface.
+
+### 9.5 Backend changes
+
+- `backend/app/core/staff_auth.py`: removed JWT role-claim trust and `get_staff(subject)` fallback; resolves only verified `sub` through `get_staff_by_subject`; authoritative role from `staff_identities.role`; rejects unknown/disabled staff every request; production requires UUID `sub`; exposes verified-JWT onboarding subject helper. Development stand-in path also rejects disabled accounts.
+- `backend/app/repositories/identity.py`: added normalization/UUID/hash validation helpers; expanded records with `disabled_at`, `invited_email`, `bound_auth_subject`, `created_by`, `used_by_auth_subject`, `revoked_at`; atomic in-memory invitation acceptance with locks/plain insert and enrollment grant consumption that scrubs `employee_ref` and stores an hour bucket.
+- `backend/app/core/supabase_identity.py`: production adapter over private-schema RPCs; encrypts/decrypts staff profile fields with AAD `staff:<staff_id>:<field>`; verifies confirmed email through Supabase Auth admin lookup (requires confirmation timestamp, matching user id, normalized email) and fails closed if unavailable; maps DB rejection reasons to `InvitationRejected` / `PersistenceError` without logging secrets.
+- `backend/app/stub/hr.py`: invitation creation accepts optional `invited_email`/`bound_auth_subject`, sets `created_by`; acceptance requires verified Bearer JWT, uses only JWT `sub`, never client `staff_id`/role, calls atomic repository acceptance with trusted confirmed email; enrollment endpoints keep code handling free of combined logging.
+- `backend/app/application.py`: production builds `SupabaseIdentityRepository` from the shared Supabase client and `ENCRYPTION_KEY` when `staff_repository` is not injected, failing closed on configuration/startup errors; tests/dev keep in-memory repositories and seeded dev users. Shared docstring updated.
+- `backend/app/core/supabase_repo.py`: `save_report` calls `save_report_atomic` RPC (single transaction) and maps failures to `PersistenceError`.
+- `backend/app/core/supabase_audit.py`: `append` and `save_anchor` call `append_audit_event` RPC (INSERT-only, serialized, idempotent, anchor-safe) and update in-memory mirrors only after RPC success.
+- `backend/tests/stub/fake_supabase.py`: added `rpc()` support for `save_report_atomic` (transactional rollback on failure) and `append_audit_event` (idempotency, sequence/previous-hash validation, anchor rows, failure injection).
+- `backend/tests/stub/test_staff_auth.py`, `test_supabase_identity.py`, `test_supabase_persistence.py`: updated/added focused tests for authoritative DB roles, disabled staff, JWT-bound acceptance, email/subject binding, revocation/expiry, atomic RPC paths, rollback, encryption AAD, enrollment scrubbing/coarsening and production auto-wiring.
+- `shared/m3-api-v1.yaml`: regenerated by `backend/scripts/export_openapi.py` for the genuine `StaffInviteIn` contract change (`invited_email`, `bound_auth_subject`, `additionalProperties: false`) and updated acceptance description; `check_contract.py` passes.
+- Migration headers: `0040_chain.sql` marked legacy/partial not to apply; `0051`/`0052` marked superseded.
+
+### 9.6 Residual platform risks and manual follow-ups
+
+- **Supabase Auth configuration (manual; cannot be completed from SQL/migration tooling):**
+  1. In Supabase Dashboard → Authentication → Providers → Email (or Authentication → Sign In / Providers depending on console version), disable **Allow new users to sign up** / **Enable sign-up** so staff cannot self-register; keep Email provider enabled for existing staff sign-in.
+  2. Authentication → Settings/Providers: disable **Anonymous sign-ins** and any unused OAuth/SSO providers.
+  3. Authentication → Users: create/invite staff accounts administrator-side only. If an invitation is email-bound, ensure the Auth user's email is confirmed (`email_confirmed_at` set) before acceptance. Ensure the Auth user's UUID is what HR binds via `bound_auth_subject` (or acceptance will reject subject mismatch). Never assign roles via JWT `user_metadata`/`app_metadata` for authorization; DB `staff_identities.role` is authoritative.
+  4. Authentication → URL Configuration: restrict Site URL and redirect URLs to the production frontend; no open signup redirect.
+  5. Keep `SUPABASE_SECRET_KEY`/service-role key, `ENCRYPTION_KEY`, and JWT/JWKS material server-side only; configure staff JWT issuer/audience to the project's Auth URLs.
+- **`supabase_admin` default ACLs in `public`:** default privileges owned by `supabase_admin` remain broad for `anon`/`authenticated`/`service_role` (cannot be altered as `postgres`). `postgres`-owned defaults were tightened. Avoid creating future application tables through dashboard/SQL editor paths owned by `supabase_admin`, or explicitly revoke/grant per object; verify advisors after future DDL.
+- **`rls_auto_enable()`:** kept intact (pinned `search_path=pg_catalog`, platform event trigger `ensure_rls`). Revisit only if the platform indicates it is no longer required.
+- **Migration recording:** future migrations must continue to use the supported Supabase migration mechanism; never edit `supabase_migrations.schema_migrations`.
+
+### 9.7 Blockchain follow-ups (not changed here)
+
+- On-chain enrollment currently calls `addMember` immediately per `/zk/enroll`, so an observer can still correlate the enrollment transaction time with grant use even though the DB stores only an hourly bucket and scrubs `employee_ref`. Follow-up in the blockchain/relayer workstream: queue enrollments and submit in batches with a delay (and/or randomized dispatch) so on-chain timing does not map 1:1 to an individual request. Contracts and relayer were intentionally not modified in this backend/DB remediation.
+- Nullifier uniqueness is enforced by the existing `zk_nullifiers` primary key and the current `ZkRepository` interface; no duplicate-proof logic was added or interface changed.
+- `0040_chain.sql` remains historical; any future chain schema changes must target the canonical 0053/0055 definitions.
+
+### 9.8 Retention and anonymization proposal (no automatic deletion added)
+
+- Do not auto-delete or rewrite `audit_events`; it must remain append-only, and anchors are additional rows. Any retention period for audit records requires an explicit organizational/legal decision and must preserve verifiability (e.g., archive/export with hash verification) rather than silent deletion.
+- For private identity tables, adopt a documented retention schedule approved by HR/legal/security: keep active `staff_identities`; for offboarded staff, set `disabled_at` immediately and later minimize/delete encrypted profile fields only under an approved policy; retain invitation history in minimized form (`token_hash`, timestamps/status) and remove email/name ciphertext when no longer needed. No policy duration is invented here.
+- Prefer minimization at capture and crypto-shredding of encrypted PII (destroying the key or per-record key material) only under an approved retention/legal-hold procedure; never destroy audit or chain integrity data.
+- Enrollment grants retain only token hashes and hour-coarsened consumption buckets after use; expired unused grants contain employee references until an approved cleanup/anonymization step removes or nulls them.
+- Storage evidence and encrypted report content should follow the same approved retention/legal-hold process; no automatic deletion was introduced.
+
+### 9.9 Later test checklist (not run here)
+
+- Run backend test suite after deployment (`cd backend && ../.venv/bin/python -m pytest -q`) and contract check (`python scripts/check_contract.py`).
+- Staging/production smoke tests with test-only Supabase Auth users (never real complaints): invite/accept flow, disabled staff rejection, expired/revoked invitation, email-bound confirmed-email behavior, and `/hr/me` role resolution.
+- Verify Supabase advisors/security defects after dashboard Auth changes; confirm no new policy gaps or exposed `incognito_private` schema.
+- Verify RPC behavior against live DB with test-only records when approved (do not insert synthetic complaints into production): atomic report+workflow rollback, append-audit concurrency/idempotency, enrollment grant scrub/coarsen, nullifier uniqueness.
+- Confirm Storage bucket remains private and no public policies were added; confirm `service_role` privileges on `audit_events` remain INSERT/SELECT only.

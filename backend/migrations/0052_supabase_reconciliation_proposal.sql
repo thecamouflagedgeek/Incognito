@@ -1,4 +1,10 @@
 -- ==============================================================================
+-- SUPERSEDED PROPOSAL — DO NOT APPLY.
+-- Implemented as the canonical sequence 0053 (report_workflow, indexes, audit,
+-- grants), 0054 (private identity schema), and 0055 (chain persistence subset
+-- of 0040). Kept for history only; applying it would duplicate 0053 objects.
+-- ==============================================================================
+-- ==============================================================================
 -- INCOGNITO 0052 (PROPOSAL — review before applying; NOT applied anywhere)
 --
 -- Read-only Supabase reconciliation proposal for the canonical persistence schema

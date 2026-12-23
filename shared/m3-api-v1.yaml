@@ -1092,8 +1092,17 @@ paths:
       tags:
       - hr
       summary: Accept Staff Invitation
-      description: Redeem a single-use, expiring staff invitation. Role comes from
-        the invitation record only.
+      description: 'Redeem a single-use, expiring staff invitation using a verified
+        Bearer JWT.
+
+
+        The inviter selects the role; the invitee cannot assign one. The Auth subject
+        comes only from the verified
+
+        token (never a client-supplied staff id), and an email-bound invitation requires
+        the confirmed email from
+
+        the trusted Auth lookup.'
       operationId: accept_staff_invitation_hr_onboarding_accept_post
       requestBody:
         content:
@@ -2211,6 +2220,19 @@ components:
           - independent_reviewer
           - administrator
           title: Role
+        invited_email:
+          anyOf:
+          - type: string
+            maxLength: 320
+          - type: 'null'
+          title: Invited Email
+        bound_auth_subject:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Bound Auth Subject
+      additionalProperties: false
       type: object
       required:
       - staff_id

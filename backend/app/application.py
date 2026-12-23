@@ -10,8 +10,9 @@ Route groups:
 Persistence:
 - Workflow data: repository interface (InMemoryWorkflowRepository for dev/tests; SupabaseWorkflowRepository wraps the
   unchanged SupabaseRepository in production).
-- Staff/invites/enrollment: IdentityRepository (in-memory for dev/tests; production requires an injected durable
-  repository and fails closed instead of silently using memory).
+- Staff/invites/enrollment: IdentityRepository. Production wires SupabaseIdentityRepository automatically over the
+  shared Supabase client (private-schema service-role RPCs) and fails closed if configuration is missing; development
+  and tests use the in-memory repository.
 """
 from __future__ import annotations
 
@@ -190,9 +191,6 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
         if not (auth_config.jwt_secret or auth_config.jwks_url) or not auth_config.issuer:
             raise RuntimeError("Staff JWT verification is not configured in production "
                                "(set SUPABASE_URL for JWKS or SUPABASE_JWT_SECRET for legacy HS256)")
-        if staff_repository is None:
-            raise RuntimeError("A durable staff/identity repository is required in production; "
-                               "in-memory storage is not allowed")
 
     settings = ChainSettings.from_env({**_OFFLINE_DEFAULTS, **env} if mode == "offline" else env)
     state_path = env.get("STUB_STATE_PATH")
@@ -200,6 +198,7 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
         state_path = str(Path(__file__).resolve().parents[1] / ".stub_state.json")
 
     supabase_down: str | None = None
+    supabase_client_obj = supabase_client
     workflow_repo: WorkflowRepository
     if supabase_configured:
         if key_bytes is None:
@@ -209,9 +208,12 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
             workflow_repo = repository or InMemoryWorkflowRepository()
         else:
             try:
-                from app.core.supabase_repo import SupabaseRepository
-                inner = (SupabaseRepository(supabase_client, key_bytes) if supabase_client is not None
-                         else SupabaseRepository.from_env(supabase_url, supabase_key, key_bytes))
+                from app.core.supabase_repo import EVIDENCE_BUCKET, SupabaseRepository
+                if supabase_client_obj is None:
+                    from supabase import create_client  # imported lazily: the server key never leaves this process
+                    supabase_client_obj = create_client(supabase_url, supabase_key)
+                inner = SupabaseRepository(supabase_client_obj, key_bytes,
+                                           os.getenv("SUPABASE_STORAGE_BUCKET", EVIDENCE_BUCKET))
                 workflow_repo = repository or SupabaseWorkflowRepository(inner)
             except Exception as exc:
                 if is_prod:
@@ -223,8 +225,14 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
 
     identity_repo = staff_repository
     if identity_repo is None:
-        identity_repo = InMemoryIdentityRepository()
-        if not is_prod:
+        if is_prod:
+            if supabase_client_obj is None:
+                raise RuntimeError("A durable staff/identity repository is required in production; "
+                                   "in-memory storage is not allowed")
+            from app.core.supabase_identity import SupabaseIdentityRepository
+            identity_repo = SupabaseIdentityRepository(supabase_client_obj, key_bytes)
+        else:
+            identity_repo = InMemoryIdentityRepository()
             _seed_identity_repository(identity_repo)
     if app_env == "development":
         _seed_dev_enrollment_codes(identity_repo, env)

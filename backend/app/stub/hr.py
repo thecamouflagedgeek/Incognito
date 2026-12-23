@@ -25,9 +25,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.chain.hashing import content_sha256
 from app.core.authorization import (ALL_STAFF, EXPORT_ROLES, HR_ADMIN, INDEPENDENT_REVIEWERS, INVESTIGATION_TEAM,
                                     INVESTIGATOR_OR_ADMIN, SUPERVISORY, audit_denial, hr_guard, policy)
-from app.core.staff_auth import Staff, authenticate_staff
+from app.core.staff_auth import Staff, authenticate_onboarding_subject, authenticate_staff
 from app.repositories.identity import (EnrollmentGrantRecord, InvitationRejected, StaffInvitationRecord,
-                                       StaffRecord)
+                                       is_uuid_subject, normalize_email, normalize_subject)
 from app.stub.api import (_chain, _store, add_message, create_invitation, decide_challenge)
 from app.stub import intelligence, persist
 from app.stub.store import DEFAULT_REPLACEMENT, STAFF, Case, ChallengeRec, committee_entry, new_id, now, token_hash
@@ -257,12 +257,15 @@ class CommitteeAssignIn(BaseModel):
 
 
 class StaffInviteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     staff_id: str = Field(min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=120)
     title: str = Field(default="", max_length=160)
     department: str = Field(default="", max_length=160)
     role: Literal["hr_reviewer", "assigned_investigator", "committee_member", "independent_reviewer",
                   "administrator"]
+    invited_email: str | None = Field(default=None, max_length=320)
+    bound_auth_subject: str | None = Field(default=None, max_length=64)
 
 
 class OnboardingAcceptIn(BaseModel):
@@ -654,33 +657,52 @@ def build_hr_router() -> APIRouter:
     def create_staff_invitation(request: Request, body: StaffInviteIn, user: Staff = Depends(staff)):
         """Onboard staff by invitation only. The inviter selects the role; the invitee cannot assign one."""
         repo = request.app.state.identity_repository
+        invited_email = normalize_email(body.invited_email)
+        if body.invited_email is not None:
+            if not invited_email or len(invited_email) < 3 or invited_email.find("@") < 1:
+                raise HTTPException(422, {"reason": "invite_invalid_email",
+                                          "message": "Enter a valid email address."})
+        bound_subject = normalize_subject(body.bound_auth_subject)
+        if body.bound_auth_subject is not None and not is_uuid_subject(bound_subject):
+            raise HTTPException(422, {"reason": "invite_invalid_subject",
+                                      "message": "The bound Auth subject must be a UUID."})
         token = secrets.token_urlsafe(32)
         created = time.time()
         expires = created + float(request.app.state.staff_invite_ttl_seconds)
         record = StaffInvitationRecord(
             invitation_id=new_id("INV"), token_hash=token_hash(token), staff_id=body.staff_id,
-            subject=body.staff_id, name=body.name, role=body.role, title=body.title,
-            department=body.department, created_at=created, expires_at=expires)
+            name=body.name, role=body.role, title=body.title, department=body.department,
+            created_at=created, expires_at=expires, invited_email=invited_email,
+            bound_auth_subject=bound_subject, created_by=user.id)
         try:
             repo.create_staff_invitation(record)
-        except ValueError:
-            raise HTTPException(409, {"reason": "invite_exists", "message": "Try again with a new invite."}) from None
+        except ValueError as exc:
+            if str(exc) == "invite_exists":
+                raise HTTPException(409, {"reason": "invite_exists",
+                                          "message": "Try again with a new invite."}) from None
+            raise HTTPException(422, {"reason": str(exc) or "invite_invalid",
+                                      "message": "The invitation could not be created."}) from None
         return {"invitation_id": record.invitation_id, "staff_id": record.staff_id, "role": record.role,
                 "expires_at": _iso(expires), "token": token}
 
     @r.post("/onboarding/accept")
     @policy("hr.onboarding.accept", public=True)
     def accept_staff_invitation(request: Request, body: OnboardingAcceptIn):
-        """Redeem a single-use, expiring staff invitation. Role comes from the invitation record only."""
+        """Redeem a single-use, expiring staff invitation using a verified Bearer JWT.
+
+        The inviter selects the role; the invitee cannot assign one. The Auth subject comes only from the verified
+        token (never a client-supplied staff id), and an email-bound invitation requires the confirmed email from
+        the trusted Auth lookup.
+        """
+        subject = authenticate_onboarding_subject(request)
         repo = request.app.state.identity_repository
+        email_lookup = getattr(repo, "verified_email_for_subject", None)
+        verified_email = email_lookup(subject) if callable(email_lookup) else None
         try:
-            record = repo.consume_staff_invitation(token_hash(body.token), time.time())
+            record = repo.accept_staff_invitation(token_hash(body.token), subject, verified_email, time.time())
         except InvitationRejected as exc:
             raise HTTPException(403, {"reason": exc.reason,
                                       "message": "The invitation is invalid, expired, or already used."}) from None
-        profile = StaffRecord(staff_id=record.staff_id, subject=record.subject, name=record.name,
-                              role=record.role, title=record.title, department=record.department)
-        repo.save_staff(profile)
         return {"staff": Staff(id=record.staff_id, name=record.name, role=record.role, title=record.title),
                 "role": record.role}
 

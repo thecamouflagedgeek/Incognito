@@ -19,7 +19,7 @@ import jwt
 from fastapi import HTTPException, Request
 from pydantic import BaseModel
 
-from app.repositories.identity import STAFF_ROLES
+from app.repositories.identity import STAFF_ROLES, is_uuid_subject, normalize_subject
 
 DEV_TOKEN_ISSUER = "incognito-dev"
 DEV_TOKEN_TTL_SECONDS = 300
@@ -119,30 +119,58 @@ def verify_staff_token(token: str, config: StaffAuthConfig) -> dict[str, Any]:
     raise _unauthorized("invalid_token", "The access token is missing, expired, or invalid.")
 
 
-def role_from_claims(claims: dict[str, Any]) -> str | None:
-    role = claims.get("user_role")
-    if role is None:
-        app_metadata = claims.get("app_metadata")
-        if isinstance(app_metadata, dict):
-            role = app_metadata.get("role")
-    return role if isinstance(role, str) else None
+def verify_request_token(request: Request) -> dict[str, Any]:
+    """Verify the request's Bearer JWT using the app staff auth configuration (no auth header fallback)."""
+    authorization = request.headers.get("authorization")
+    if not authorization:
+        raise _unauthorized()
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise _unauthorized("invalid_token", "Use a Bearer access token.")
+    config = request.app.state.staff_auth
+    if getattr(request.app.state, "app_env", "production") != "development" and config.dev_token_secret:
+        # Defense in depth: even a misconfigured production app never accepts the development signing secret.
+        config = replace(config, dev_token_secret=None)
+    return verify_staff_token(token.strip(), config)
 
 
 def resolve_staff(claims: dict[str, Any], repository, app_env: str) -> Staff:
-    subject = claims["sub"]
-    role = role_from_claims(claims)
-    if role not in STAFF_ROLES:
-        raise HTTPException(403, {"reason": "invalid_role",
-                                  "message": "The access token does not carry a valid staff role."})
+    """Resolve the acting staff record from the verified token subject and database-authoritative role.
+
+    Role claims in the JWT (including user_metadata/app_metadata) are ignored entirely: the role is read from the
+    staff identity record, and disabled accounts are refused on every request.
+    """
+    subject = normalize_subject(claims.get("sub"))
+    if subject is None:
+        raise _unauthorized("invalid_token", "The access token has no valid subject.")
+    if app_env == "production" and not is_uuid_subject(subject):
+        raise _unauthorized("invalid_token", "The access token subject is not a valid Supabase Auth UUID.")
     record = repository.get_staff_by_subject(subject)
     if record is None:
-        record = repository.get_staff(subject)
-    if record is None:
         raise _unauthorized("unknown_staff", "No staff account is provisioned for this identity.")
-    if record.role != role:
-        raise HTTPException(403, {"reason": "role_mismatch",
-                                  "message": "The token role does not match the provisioned staff role."})
+    if normalize_subject(record.subject) != subject:
+        raise _unauthorized("unknown_staff", "No staff account is provisioned for this identity.")
+    if record.disabled_at is not None:
+        raise HTTPException(403, {"reason": "staff_disabled",
+                                  "message": "This staff account has been disabled."})
+    if record.role not in STAFF_ROLES:
+        raise HTTPException(403, {"reason": "invalid_role",
+                                  "message": "The provisioned staff role is not valid."})
     return Staff(id=record.staff_id, name=record.name, role=record.role, title=record.title)
+
+
+def authenticate_onboarding_subject(request: Request) -> str:
+    """Verify a Bearer JWT for invitation acceptance before a staff record exists.
+
+    The subject is taken only from a verified token; the client cannot supply or override a staff id.
+    """
+    claims = verify_request_token(request)
+    subject = normalize_subject(claims.get("sub"))
+    if subject is None:
+        raise _unauthorized("invalid_token", "The access token has no valid subject.")
+    if getattr(request.app.state, "app_env", "production") == "production" and not is_uuid_subject(subject):
+        raise _unauthorized("invalid_token", "The access token subject is not a valid Supabase Auth UUID.")
+    return subject
 
 
 def authenticate_staff(request: Request) -> Staff:
@@ -152,14 +180,7 @@ def authenticate_staff(request: Request) -> Staff:
         return cached
     authorization = request.headers.get("authorization")
     if authorization:
-        scheme, _, token = authorization.partition(" ")
-        if scheme.lower() != "bearer" or not token.strip():
-            raise _unauthorized("invalid_token", "Use a Bearer access token.")
-        config = request.app.state.staff_auth
-        if getattr(request.app.state, "app_env", "production") != "development" and config.dev_token_secret:
-            # Defense in depth: even a misconfigured production app never accepts the development signing secret.
-            config = replace(config, dev_token_secret=None)
-        claims = verify_staff_token(token.strip(), config)
+        claims = verify_request_token(request)
         user = resolve_staff(claims, request.app.state.identity_repository,
                              getattr(request.app.state, "app_env", "production"))
         request.state._staff_user = user
@@ -174,6 +195,9 @@ def authenticate_staff(request: Request) -> Staff:
             record = request.app.state.identity_repository.get_staff(x_staff_id or "")
             if record is None:
                 raise _unauthorized("unknown_staff", "Unknown staff identity.")
+            if record.disabled_at is not None:
+                raise HTTPException(403, {"reason": "staff_disabled",
+                                          "message": "This staff account has been disabled."})
             user = Staff(id=record.staff_id, name=record.name, role=record.role, title=record.title)
             request.state._staff_user = user
             return user
