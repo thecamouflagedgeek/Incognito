@@ -30,6 +30,7 @@ class Report {
   final bool dateIsIncident;
   final List<CommitteeMember> committee;
   String status = 'Committee assigned';
+  bool alreadySubmitted = false;
   // Reflect & Reform (live mode): outcome and reform actions once HR resolves the case.
   String? resolutionOutcome;
   List<String> resolutionActions = const [];
@@ -44,9 +45,19 @@ class Report {
 }
 
 class EvidenceRef {
-  const EvidenceRef(this.id, this.name, this.mime, this.size, this.sha256);
+  const EvidenceRef(
+    this.id,
+    this.name,
+    this.mime,
+    this.size,
+    this.sha256, {
+    this.encrypted = false,
+    this.vaultVersion,
+  });
   final String id, name, mime, sha256;
   final int size;
+  final bool encrypted;
+  final int? vaultVersion;
   bool get isImage => mime == 'image/jpeg' || mime == 'image/png' || mime == 'image/webp' || mime == 'image/gif';
   bool get isText => mime.startsWith('text/');
   /// The backend removes identifying metadata from these types before storing them.
@@ -239,8 +250,9 @@ abstract interface class EmployeeRepository {
     String title,
     String description,
     DateTime date,
-    List<String> files,
-  );
+    List<String> files, {
+    Map<String, String>? reviewedHashes,
+  });
   Future<void> challenge(
     Report report,
     String member,
@@ -380,8 +392,9 @@ class DemoRepository implements EmployeeRepository, StoryReportRepository {
     String title,
     String description,
     DateTime date,
-    List<String> files,
-  ) async {
+    List<String> files, {
+    Map<String, String>? reviewedHashes,
+  }) async {
     await _delay();
     final report = Report(
       id: 'INC-${1042 + _reports.length}',

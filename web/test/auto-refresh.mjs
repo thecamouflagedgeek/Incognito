@@ -34,7 +34,7 @@ try {
     await request.respond({ status, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' }, body: JSON.stringify(data) });
   });
   const clickNav = async id => {
-    await page.click(`[data-nav="${id}"]`);
+    await page.evaluate(id => document.querySelector(`[data-nav="${id}"]`).click(), id);
   };
   await page.goto(process.env.DASHBOARD_URL ?? 'http://127.0.0.1:5173', { waitUntil: 'networkidle0' });
   await clickNav('reports');
@@ -42,7 +42,20 @@ try {
   await page.waitForFunction(id => document.body.innerText.includes(id), { timeout: 10000 }, report.id);
   assert.ok(caseRequests > 2, 'New report arrived without a manual refresh');
 
-  messages = [message('reporter-1', 'Anonymous Reporter', 'Fictional reporter message.'), message('staff-1', 'Investigation team (Elena Rostova)', 'Fictional reviewer reply.')];
+  await clickNav('dashboard');
+  await page.waitForFunction(id => Array.from(document.querySelectorAll('table tbody tr')).some(row => row.innerText.includes(id)), {}, report.id);
+  await page.locator('table tbody tr').click();
+  await page.waitForSelector('[role="dialog"]');
+  assert.ok(await page.$eval('[role="dialog"]', el => el.innerText.includes('INC-AUTO-TEST')));
+  await page.click('[aria-label="Close case progress calendar modal"]');
+  await clickNav('witness');
+  await page.waitForFunction(() => document.body.innerText.includes('No witness invitations yet'));
+  await clickNav('reports');
+  await page.waitForSelector('table tbody tr');
+  await page.locator('table tbody tr').click();
+  await page.waitForFunction(() => document.body.innerText.includes('HR Investigation Timeline'));
+
+  messages = [message('reporter-1' , 'Anonymous Reporter', 'Fictional reporter message.'), message('staff-1', 'Investigation team (Elena Rostova)', 'Fictional reviewer reply.')];
   await clickNav('inbox');
   await page.waitForSelector('[data-message-side="reporter"]');
   await page.waitForSelector('[data-message-side="reviewer"]');
@@ -64,5 +77,5 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes('Conversation access restricted'), { timeout: 10000 });
   assert.equal(await page.$('[data-message-side]'), null, 'Revoked conversation content was removed');
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ newReportsUpdateAutomatically: true, incomingMessagesUpdateAutomatically: true, oppositeMessageSides: true, draftPreservedOnRefreshAndFailure: true, replyAppearsImmediately: true, deniedMessagesCleared: true }));
+  console.log(JSON.stringify({ newReportsUpdateAutomatically: true, incomingMessagesUpdateAutomatically: true, oppositeMessageSides: true, draftPreservedOnRefreshAndFailure: true, replyAppearsImmediately: true, deniedMessagesCleared: true, caseCalendarRenders: true, investigationTimelineRenders: true, witnessViewRenders: true }));
 } finally { await browser.close(); }

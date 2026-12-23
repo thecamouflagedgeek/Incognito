@@ -14,6 +14,32 @@ DSN = os.environ.get("TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
 
 
+def test_one_use_invite_and_atomic_receipt():
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+    import hashlib
+
+    repo = PostgresZkRepository(DSN)
+    code = repo.issue_invite(19)
+    assert not repo.redeem(20, code)
+    proof = SimpleNamespace(nullifier=uuid.uuid4().int, scope=3, message=4)
+    digest = hashlib.sha256(b"synthetic").digest()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert sum(pool.map(lambda _: repo.redeem(19, code), range(8))) == 1
+        assert sum(pool.map(lambda _: repo.reserve(proof, "complaint", 19, "case", digest), range(8))) == 1
+    assert not repo.confirmed(19, "case", proof.nullifier, "", digest)
+    repo.confirm(proof.nullifier, "tx")
+    reopened = PostgresZkRepository(DSN)
+    assert reopened.confirmed(19, "case", proof.nullifier, "tx", digest)
+    assert not reopened.confirmed(19, "case", proof.nullifier, "tx", b"modified")
+    assert not reopened.reserve(proof, "complaint", 19, "case", digest)
+    expired = repo.issue_invite(19)
+    with psycopg.connect(DSN) as conn:
+        conn.execute("update zk_invites set expires_at=now() where digest=%s",
+                     (hashlib.sha256(expired.encode()).digest(),))
+    assert not reopened.redeem(19, expired)
+
+
 def test_audit_roundtrip_keeps_commitment_valid():
     repo = PostgresAuditRepository(DSN)
     case = f"PG-{uuid.uuid4()}"

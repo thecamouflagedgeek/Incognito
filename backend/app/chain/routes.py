@@ -2,10 +2,11 @@ from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 from typing import Callable
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, field_validator
 
-from app.chain.signals import challenge_scope_text, complaint_scope_text, sdk_argument
+from app.chain.signals import (SNARK_SCALAR_FIELD, challenge_scope_text, complaint_scope_text,
+                               issue_ticket, sdk_argument, submission_scope)
 from app.chain.zk_service import EnrollmentRejected
 
 PROOF_DEPTH = 16
@@ -13,6 +14,13 @@ PROOF_DEPTH = 16
 
 class EnrollIn(BaseModel):
     commitment: int
+
+    @field_validator('commitment')
+    @classmethod
+    def valid_commitment(cls, value):
+        if not 0 < value < SNARK_SCALAR_FIELD:
+            raise ValueError('invalid commitment')
+        return value
 
 
 def complaint_scope_texts(today: date) -> list[str]:
@@ -27,24 +35,38 @@ def build_router(enroll_guard: Callable, case_guard: Callable) -> APIRouter:
         return request.app.state.chain
 
     @router.get("/zk/group")
-    def group(request: Request):
+    def group(request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
         g = svc(request).zk.group()
-        return {"group_id": g.group_id, "depth": PROOF_DEPTH, "members": [str(m) for m in g.members],
+        return {"chain_mode": "live" if svc(request).zk.live else "offline", "group_id": g.group_id,
+                "depth": PROOF_DEPTH, "members": [str(m) for m in g.members],
                 "root": str(g.root), "onchain_root": str(g.onchain_root)}
 
     @router.get("/zk/scopes/complaint")
-    def complaint_scope(request: Request):
+    def complaint_scope(request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        if svc(request).zk.live:
+            ticket = issue_ticket(request.app.state.ticket_key, "complaint")
+            text = submission_scope(ticket)
+            return {"scope_text": text, "sdk_argument": sdk_argument(text, svc(request).settings.signal_mode),
+                    "client_nonce": ticket, "expires_in": 300, "chain_mode": "live"}
         texts = complaint_scope_texts(datetime.now(timezone.utc).date())
-        return {"scope_text": texts[0], "sdk_argument": sdk_argument(texts[0], svc(request).settings.signal_mode),
+        return {"chain_mode": "offline", "scope_text": texts[0], "sdk_argument": sdk_argument(texts[0], svc(request).settings.signal_mode),
                 "valid_scope_texts": texts}
 
     @router.get("/zk/scopes/challenge")
-    def challenge_scope(request: Request, case_id: str, member_id: str):
+    def challenge_scope(request: Request, response: Response, case_id: str, member_id: str):
+        response.headers['Cache-Control'] = 'no-store'
         text = challenge_scope_text(case_id, member_id)
-        return {"scope_text": text, "sdk_argument": sdk_argument(text, svc(request).settings.signal_mode)}
+        result = {"scope_text": text, "sdk_argument": sdk_argument(text, svc(request).settings.signal_mode),
+                  "chain_mode": "offline"}
+        if svc(request).zk.live:
+            result.update(client_nonce=issue_ticket(request.app.state.ticket_key, text), expires_in=300,
+                          chain_mode="live")
+        return result
 
-    @router.post("/zk/enroll", dependencies=[Depends(enroll_guard)])
-    def enroll(request: Request, body: EnrollIn):
+    @router.post("/zk/enroll")
+    def enroll(request: Request, body: EnrollIn, _guard=Depends(enroll_guard)):
         try:
             m = svc(request).zk.enroll(body.commitment)
         except EnrollmentRejected as exc:

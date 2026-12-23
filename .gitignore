@@ -27,3 +27,7 @@ backend/models-cache/
 *.stub_state.json.*
 backend/tests/integration/.test-artifacts-*.json
 backend/tests/integration/.test-artifacts-*.tmp
+.vault_dev/
+backend/.vault_dev/
+.secrets/
+.gradle/

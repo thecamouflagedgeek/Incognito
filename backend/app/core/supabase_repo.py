@@ -183,7 +183,15 @@ class SupabaseRepository:
             "fingerprint": case.fingerprint,
             "resolution": case.resolution,
             "reflection": case.reflection,
-            "evidence_names": {e.evidence_id: e.name for e in case.evidence},
+            "evidence_names": {
+                e.evidence_id: (
+                    {"evidence_id": e.evidence_id, "name": e.name, "encrypted": True,
+                     "vault": e.envelope, "vault_version": e.vault_version,
+                     "ciphertext_size": e.ciphertext_size, "plaintext_size": e.plaintext_size,
+                     "lifecycle": e.lifecycle, "plaintext_sha256": e.plaintext_sha256}
+                    if e.encrypted else {"evidence_id": e.evidence_id, "name": e.name,
+                                         "encrypted": False, "lifecycle": e.lifecycle})
+                for e in case.evidence},
         }
         self._rpc("save_report_atomic", {
             "p_report_id": rid,
@@ -218,10 +226,65 @@ class SupabaseRepository:
             logger.error("Evidence upload failed: %s", type(exc).__name__)
             raise PersistenceError(f"upload evidence {evidence_id} failed") from exc
         self._run(self.client.table("evidence_items").insert({
-            "id": row_id("evidence", evidence_id), "report_id": rid, "storage_object_path": path,
-            "sha256_hex": sha256_hex, "mime_type": mime, "size_bytes": size, "created_at": self._now(),
+            "id": row_id("evidence", evidence_id), "report_id": rid, "evidence_id": evidence_id,
+            "storage_object_path": path, "sha256_hex": sha256_hex, "mime_type": mime,
+            "size_bytes": size, "created_at": self._now(),
         }), f"record evidence {evidence_id}")
         return path
+
+    def save_vault_object(self, case_id: str, evidence_id: str, mime: str, ciphertext: bytes) -> str:
+        """Upload client-encrypted ciphertext bytes into the private bucket. No server-side re-encryption
+        or decryption; the bucket is private and object paths are server-generated."""
+        if mime not in STORAGE_MIME_TYPES:
+            raise PersistenceError(f"evidence type {mime} is not accepted by the evidence bucket")
+        if len(ciphertext) > STORAGE_MAX_BYTES:
+            raise PersistenceError("encrypted evidence exceeds the evidence bucket's size limit")
+        rid = report_row_id(case_id)
+        path = f"vault/{rid}/{evidence_id}.ciphertext"
+        try:
+            self.client.storage.from_(self.bucket).upload(
+                path=path, file=ciphertext, file_options={"content-type": mime, "upsert": "false"})
+        except Exception as exc:
+            logger.error("Vault evidence upload failed: %s", type(exc).__name__)
+            raise PersistenceError(f"upload vault evidence {evidence_id} failed") from exc
+        return path
+
+    def save_evidence_metadata(self, case_id: str, evidence_id: str, mime: str, plaintext_size: int,
+                               ciphertext_sha256: str, envelope: dict | None = None,
+                               env_location: str | None = None) -> None:
+        rid = report_row_id(case_id)
+        path = env_location or f"vault/{rid}/{evidence_id}.ciphertext"
+        self._run(self.client.table("evidence_items").insert({
+            "id": row_id("evidence", evidence_id), "report_id": rid, "evidence_id": evidence_id,
+            "storage_object_path": path, "sha256_hex": ciphertext_sha256, "mime_type": mime,
+            "size_bytes": plaintext_size, "created_at": self._now(),
+        }), f"record vault evidence {evidence_id}")
+
+    def delete_evidence_metadata(self, case_id: str, evidence_id: str) -> None:
+        """Compensating delete for a failed staged evidence write. Only used before commit."""
+        rid = report_row_id(case_id)
+        self._run(self.client.table("evidence_items").delete().eq(
+            "id", row_id("evidence", evidence_id)).eq("report_id", rid), f"delete evidence metadata {evidence_id}")
+
+    def vault_object(self, case_id: str, evidence_id: str) -> bytes:
+        rid = report_row_id(case_id)
+        path = f"vault/{rid}/{evidence_id}.ciphertext"
+        try:
+            blob = self.client.storage.from_(self.bucket).download(path)
+        except Exception as exc:
+            raise PersistenceError(f"download vault evidence {evidence_id} failed") from exc
+        return bytes(blob)
+
+    def delete_vault_object(self, case_id: str, evidence_id: str) -> None:
+        rid = report_row_id(case_id)
+        path = f"vault/{rid}/{evidence_id}.ciphertext"
+        storage = self.client.storage.from_(self.bucket)
+        remove = getattr(storage, "remove", None)
+        if remove is not None:
+            try:
+                remove([path])
+            except Exception:
+                logger.error("could not remove orphaned vault object %s", evidence_id)
 
     def evidence_content(self, case_id: str, evidence_id: str) -> bytes:
         rid = report_row_id(case_id)
@@ -352,13 +415,22 @@ class SupabaseRepository:
             out.problems.append(f"reports: {missing} without workflow state (migration 0051?) not loaded")
 
         def add_evidence(e: dict) -> None:
-            if e["report_id"] in by_id:
-                out.evidence.setdefault(by_id[e["report_id"]], []).append({
-                    "evidence_id": e["storage_object_path"].rsplit("/", 1)[-1], "mime": e["mime_type"],
-                    "size": e["size_bytes"], "sha256": e["sha256_hex"]})
+            if e["report_id"] not in by_id:
+                out.problems.append("evidence_items: orphaned metadata for an unknown report skipped")
+                return
+            # The logical evidence id is stored explicitly (migration 0061), never derived from
+            # the ciphertext filename. Rows without it are reported, not silently reinterpreted.
+            eid = e.get("evidence_id")
+            if not isinstance(eid, str) or not eid:
+                out.problems.append("evidence_items: row without explicit evidence_id skipped")
+                return
+            out.evidence.setdefault(by_id[e["report_id"]], []).append({
+                "evidence_id": eid, "mime": e["mime_type"],
+                "size": e["size_bytes"], "sha256": e["sha256_hex"]})
 
         each("evidence_items", rows("evidence_items",
-                                    "id,report_id,storage_object_path,sha256_hex,mime_type,size_bytes"), add_evidence)
+                                    "id,report_id,evidence_id,storage_object_path,sha256_hex,mime_type,size_bytes"),
+             add_evidence)
 
         def add_challenge(c: dict) -> None:
             if c["report_id"] not in by_id:

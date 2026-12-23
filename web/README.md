@@ -2,6 +2,12 @@
 
 ## INCOGNITO dashboard updates
 
+Frontend refinements integrated from `origin/feat/dashboard-schema-refinement`
+at `18c6f57`: case progress calendar, HR investigation timeline, expanded witness
+workspace, committee review layout, and status/severity styling. Current evidence
+viewing, draft protection, opposite-side messages, and live-only error handling
+are retained. This frontend integration does not enable Supabase persistence.
+
 The dashboard automatically checks the backend every three seconds while visible.
 It also refreshes after successful staff actions and when returning to the tab.
 This covers the case queue, case details and audit/evidence state, messages,

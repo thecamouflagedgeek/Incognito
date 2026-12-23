@@ -1,3 +1,5 @@
+import hashlib
+import secrets
 import threading
 from dataclasses import dataclass
 from typing import Protocol
@@ -48,6 +50,43 @@ class InMemoryZkRepository:
 class PostgresZkRepository:
     def __init__(self, dsn: str):
         self._dsn = dsn
+
+    def issue_invite(self, group_id: int) -> str:
+        # Delivered once by the trusted issuer. No employee identifier or commitment is recorded.
+        code = secrets.token_urlsafe(32)
+        with psycopg.connect(self._dsn) as conn:
+            conn.execute("insert into zk_invites (digest, group_id, expires_at) "
+                         "values (%s, %s, now() + interval '24 hours')",
+                         (hashlib.sha256(code.encode()).digest(), group_id))
+        return code
+
+    def redeem(self, group_id: int, code: str) -> bool:
+        # Commit before the irreversible chain call. An ambiguous failure requires reissuance.
+        with psycopg.connect(self._dsn) as conn:
+            return conn.execute("delete from zk_invites where digest=%s and group_id=%s "
+                                "and expires_at > clock_timestamp() returning 1",
+                                (hashlib.sha256(code.encode()).digest(), group_id)).fetchone() is not None
+
+    def reserve(self, proof, kind, group_id, case_ref, digest) -> bool:
+        with psycopg.connect(self._dsn) as conn:
+            return conn.execute(
+                "insert into zk_nullifiers (nullifier, scope, message, kind, tx_hash, group_id, case_ref, payload_digest) "
+                "values (%s,%s,%s,%s,'',%s,%s,%s) on conflict (nullifier) do nothing returning 1",
+                (proof.nullifier, proof.scope, proof.message, kind, group_id, case_ref, digest)
+            ).fetchone() is not None
+
+    def confirm(self, nullifier: int, tx: str) -> None:
+        with psycopg.connect(self._dsn) as conn:
+            if conn.execute("update zk_nullifiers set tx_hash=%s where nullifier=%s and tx_hash=''",
+                            (tx, nullifier)).rowcount != 1:
+                raise RuntimeError("missing proof reservation")
+
+    def confirmed(self, group_id, case_ref, nullifier, tx, digest) -> bool:
+        with psycopg.connect(self._dsn) as conn:
+            return conn.execute(
+                "select 1 from zk_nullifiers where kind='complaint' and group_id=%s and case_ref=%s "
+                "and nullifier=%s and tx_hash=%s and tx_hash<>'' and payload_digest=%s",
+                (group_id, case_ref, nullifier, tx, digest)).fetchone() is not None
 
     def add_member(self, m: Member) -> None:
         with psycopg.connect(self._dsn) as conn:

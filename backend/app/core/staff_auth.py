@@ -174,10 +174,29 @@ def authenticate_onboarding_subject(request: Request) -> str:
 
 
 def authenticate_staff(request: Request) -> Staff:
-    """Resolve the acting staff member. Bearer JWT is the only credential outside development."""
+    """Resolve acting staff from a configured trusted provider or a verified bearer JWT."""
     cached = getattr(request.state, "_staff_user", None)
     if cached is not None:
         return cached
+    provider = getattr(request.app.state, "auth_provider", None)
+    if provider is not None:
+        try:
+            principal = provider.verify(request)
+        except Exception:
+            principal = None
+        if isinstance(principal, dict):
+            staff_id = principal.get("id") or principal.get("subject")
+            name, role, title = principal.get("name"), principal.get("role"), principal.get("title")
+        else:
+            staff_id = getattr(principal, "id", None) or getattr(principal, "subject", None)
+            name = getattr(principal, "name", None)
+            role = getattr(principal, "role", None)
+            title = getattr(principal, "title", None)
+        if not staff_id or role not in STAFF_ROLES:
+            raise _unauthorized()
+        user = Staff(id=staff_id, name=name or staff_id, role=role, title=title or "")
+        request.state._staff_user = user
+        return user
     authorization = request.headers.get("authorization")
     if authorization:
         claims = verify_request_token(request)
@@ -187,7 +206,8 @@ def authenticate_staff(request: Request) -> Staff:
         return user
 
     # Stand-in auth: development only. In production (and test) this block is unreachable.
-    if getattr(request.app.state, "app_env", "production") == "development":
+    if (getattr(request.app.state, "app_env", "production") == "development"
+            and getattr(request.app.state, "stub_staff_auth_permitted", True)):
         admin_key = getattr(request.app.state, "admin_key", "")
         x_stub_admin = request.headers.get("x-stub-admin")
         x_staff_id = request.headers.get("x-staff-id")

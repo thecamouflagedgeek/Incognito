@@ -25,6 +25,9 @@ EVENT_TYPES = frozenset({
     "resolution_recorded",        # {resolution_id, content_sha256}
     "export_generated",           # {export_id, content_sha256}
     "evidence_viewed",            # {evidence_id, staff_id}  (staff opened an evidence file)
+    "evidence_key_granted",       # {evidence_id, recipients, key_ids}  (new evidence key grants)
+    "evidence_key_revoked",       # {evidence_id, recipient_id}  (grant revocation recorded)
+    "key_registry_updated",       # {authority_key_id, action, recipient_id, key_id, key_version}
     "reflection_recorded",        # {reflection_id}  (Reflect & Reform; ratings stay off-chain)
 })
 

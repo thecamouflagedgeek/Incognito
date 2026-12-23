@@ -113,7 +113,7 @@ class _VerificationScreenState extends ConsumerState<VerificationScreen> {
         title: 'Belong.\nWithout being exposed.',
         children: [
           const HintCard(
-            'Anonymous membership verification is integration pending. An organization login is not an anonymous membership proof.',
+            'Offline demonstration. Employee membership is not verified.',
           ),
           const SoftCard(
             child: Column(
@@ -121,10 +121,10 @@ class _VerificationScreenState extends ConsumerState<VerificationScreen> {
               children: [
                 Icon(Icons.verified_user_outlined, color: purple, size: 36),
                 SizedBox(height: 18),
-                Text('Waiting for the verification contract'),
+                Text('Demo access only'),
                 SizedBox(height: 8),
                 Text(
-                  'The backend and ZKP teams must provide the enrollment mechanism, credential format, expiry, and authorization rules.',
+                  'Live enrollment requires a single-use HR code and a connected employee group.',
                 ),
               ],
             ),
@@ -155,7 +155,7 @@ class _VerificationScreenState extends ConsumerState<VerificationScreen> {
                 Icon(Icons.verified_user, color: purple, size: 36),
                 SizedBox(width: 16),
                 Expanded(
-                  child: Text('This phone is already a verified member.'),
+                  child: Text('This phone is already enrolled.'),
                 ),
               ],
             ),
@@ -164,6 +164,8 @@ class _VerificationScreenState extends ConsumerState<VerificationScreen> {
         ] else ...[
           TextField(
             controller: code,
+            obscureText: true,
+            enableSuggestions: false,
             autocorrect: false,
             decoration: const InputDecoration(
               labelText: 'Invite code from HR',
@@ -174,7 +176,7 @@ class _VerificationScreenState extends ConsumerState<VerificationScreen> {
           ActionButton('Verify membership', verify, busy: busy),
           Text(
             chainText(
-              'HR knows a code was used, not which reports you file. Verification is recorded on Polygon and can take a few seconds.',
+              'Use your private, single-use HR code within 24 hours. Only your anonymous commitment is added to the group.',
               'HR knows a code was used, not which reports you file. On this test backend nothing is recorded on Polygon.',
             ),
           ),
@@ -1357,7 +1359,7 @@ class SettingsScreen extends ConsumerWidget {
             ),
             SizedBox(height: 12),
             Text(
-              'Verified anonymity. Fair investigation. Institutional accountability.',
+              'Anonymous reporting. Fair investigation. Institutional accountability.',
             ),
             SizedBox(height: 12),
             Text(

@@ -85,6 +85,11 @@ def report_detail(reference: str, claims: dict = Depends(verify_access_token)):
 @router.post("/{reference}/evidence", status_code=202, responses={422: {"description": "Evidence validation failed"}, 503: {"description": "Private storage integration is unavailable"}}, summary="Validate evidence upload (storage awaits schema/auth integration)")
 async def upload_evidence(reference: str, file: UploadFile = File(...), claims: dict = Depends(verify_access_token)):
     require_role(claims, Role.INVESTIGATOR, Role.ADMIN)
+    if get_settings().app_env == "production":
+        # This production API does not expose the encrypted vault workflow yet. Fail closed instead
+        # of accepting plaintext/server-encrypted evidence as an alternative to the vault.
+        raise HTTPException(410, detail={"code": "vault_integration_incomplete",
+                                         "message": "Evidence upload is disabled until the encrypted vault workflow is integrated."})
     data = await file.read(get_settings().max_upload_bytes + 1)
     try:
         validated = validate_evidence(file.filename or "", file.content_type or "", data, get_settings().max_upload_bytes)

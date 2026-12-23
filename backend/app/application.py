@@ -17,8 +17,11 @@ Persistence:
 from __future__ import annotations
 
 import base64
+import hmac
+import json
 import logging
 import os
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -166,11 +169,16 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
     if app_env not in ("development", "test", "production"):
         raise RuntimeError("APP_ENV must be development, test, or production")
     is_prod = app_env == "production"
+    test_marker = (env.get("INCOGNITO_TEST_MARKER") or "").strip()
+    if test_marker and (app_env != "development" or not re.fullmatch(r"ZZTEST-[0-9a-f]{12}", test_marker)):
+        raise RuntimeError("INCOGNITO_TEST_MARKER is development-only and must be ZZTEST-<12 lowercase hex>")
     if is_prod and mode == "offline":
         raise RuntimeError("CHAIN_MODE cannot be offline in production environment (APP_ENV=production)")
 
     demo_mode = (not is_prod) and env.get("DEMO_MODE", "true").lower() in ("true", "1", "yes")
     key_bytes = _decode_key(env.get("ENCRYPTION_KEY", ""))
+    if mode == "live" and key_bytes is None:
+        raise RuntimeError("Live proof tickets require ENCRYPTION_KEY (32 bytes)")
 
     supabase_url = (env.get("SUPABASE_URL") or "").strip()
     supabase_key = (env.get("SUPABASE_SECRET_KEY") or "").strip()
@@ -251,6 +259,91 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
     if supabase_down:
         store.persistence_down = supabase_down
 
+    # The vault stores only client-encrypted ciphertext. Production requires the connected private
+    # Supabase storage adapter; local files are explicitly development/test-only.
+    from app.vault.keys import KeyringError, RecipientKeyring, load_keyring
+    from app.vault.service import VaultService
+    from app.vault.storage import LocalVaultStorage, SupabaseVaultStorage, UnavailableVaultStorage
+
+    vault_error = None
+    authority_pem = None
+    authority_path = env.get("VAULT_REGISTRY_AUTHORITY_KEY_PATH")
+    if authority_path and Path(authority_path).exists():
+        try:
+            authority_pem = Path(authority_path).read_text(encoding="utf-8")
+        except OSError:
+            vault_error = "registry_authority_unreadable"
+    elif env.get("VAULT_REGISTRY_AUTHORITY_KEY_B64"):
+        authority_pem = env["VAULT_REGISTRY_AUTHORITY_KEY_B64"]
+    try:
+        if env.get("VAULT_KEYRING_PATH") and not authority_pem:
+            raise KeyringError("registry authority public key is not configured")
+        keyring = load_keyring(env.get("VAULT_KEYRING_PATH"), authority_pem)
+    except KeyringError:
+        keyring = RecipientKeyring({})
+        vault_error = vault_error or "keyring_invalid"
+    audit_log_path = env.get("VAULT_KEY_AUDIT_LOG_PATH")
+    if audit_log_path:
+        try:
+            with open(audit_log_path, "a", encoding="utf-8") as audit_file:
+                for record in keyring.records:
+                    entry = {
+                        "action": ("revoke" if record.get("status") == "revoked" else
+                                   "rotate" if int(record.get("key_version") or 1) > 1 else "register"),
+                        "authority_key_id": record.get("authority_key_id"),
+                        "recipient_id": record.get("recipient_id"),
+                        "key_id": record.get("key_id"),
+                        "key_version": record.get("key_version"),
+                        "issued_at": record.get("issued_at"),
+                    }
+                    audit_file.write(json.dumps(entry, sort_keys=True) + "\n")
+        except OSError:
+            logger.warning("Vault key lifecycle audit log could not be written")
+
+    if store_repo is not None:
+        vault_storage = SupabaseVaultStorage(store_repo)
+    elif env.get("VAULT_STORAGE_PROVIDER") == "supabase":
+        vault_storage = UnavailableVaultStorage("Supabase vault storage is not connected")
+        vault_error = vault_error or "vault_storage_unavailable"
+    elif is_prod:
+        vault_storage = UnavailableVaultStorage("production requires Supabase vault storage")
+        vault_error = vault_error or "production_vault_storage_required"
+    else:
+        vault_dir = env.get("VAULT_STORAGE_DIR") or str(Path(__file__).resolve().parents[1] / ".vault_dev")
+        vault_storage = LocalVaultStorage(vault_dir)
+    if not isinstance(vault_storage, UnavailableVaultStorage):
+        store.vault_storage = vault_storage
+    vault = VaultService(vault_storage, keyring)
+    if vault_error:
+        vault.config_error = vault_error
+
+    from app.chain.checkpoint_repo import (CheckpointService, InMemoryCheckpointRepository,
+                                           SupabaseCheckpointRepository, UnavailableCheckpointRepository)
+    from app.chain.checkpoints import CheckpointError, CheckpointSigner, load_signing_key, load_trusted_keys
+
+    audit_signer = None
+    audit_trusted = {}
+    checkpoint_error = None
+    try:
+        loaded_key = load_signing_key(env.get("AUDIT_SIGNING_KEY_PATH"), env.get("AUDIT_SIGNING_KEY_B64"),
+                                      env.get("AUDIT_SIGNING_KEY_ID"))
+        if loaded_key is not None:
+            audit_signer = CheckpointSigner(loaded_key[0], loaded_key[1])
+        audit_trusted = load_trusted_keys(env.get("AUDIT_TRUSTED_KEYS_PATH"))
+    except CheckpointError:
+        checkpoint_error = "checkpoint_key_configuration_invalid"
+    if store_repo is not None:
+        checkpoint_repo = SupabaseCheckpointRepository(store_repo)
+    elif supabase_configured or is_prod:
+        checkpoint_repo = UnavailableCheckpointRepository()
+    else:
+        checkpoint_repo = InMemoryCheckpointRepository()
+    checkpoints = CheckpointService(checkpoint_repo, audit_signer, audit_trusted)
+    if checkpoint_error:
+        checkpoints.config_error = checkpoint_error
+    if store_repo is None and store.persistent and hasattr(checkpoint_repo, "dump"):
+        store.attach("audit_checkpoints", checkpoint_repo.dump, checkpoint_repo.load)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.chain = build_stub_services(settings, store, offline=mode == "offline")
@@ -289,8 +382,31 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
     app.state.identity_repository = identity_repo
     app.state.staff_auth = auth_config
     app.state.app_env = app_env
+    app.state.test_report_marker = test_marker
     app.state.chain_mode = mode
     app.state.is_production = is_prod
+    domain = f"incognito:proof:v1:{settings.semaphore_address.lower()}:{settings.group_id}"
+    app.state.ticket_key = hmac.digest(key_bytes, domain.encode(), "sha256") if mode == "live" and key_bytes else None
+    app.state.vault = vault
+    app.state.checkpoints = checkpoints
+    app.state.vault_config = {
+        "storage_provider": vault_storage.provider,
+        "production_storage": bool(getattr(vault_storage, "production", False)),
+        "recipient_keys": len(keyring),
+        "registry_authority_configured": bool(authority_pem),
+        "legacy_plaintext_evidence_enabled": (mode == "offline" and not is_prod and
+            env.get("ALLOW_LEGACY_PLAINTEXT_EVIDENCE", "true").lower() in ("true", "1", "yes")),
+        "error": vault_error,
+        "checkpoint_signing_configured": audit_signer is not None,
+        "checkpoint_error": checkpoint_error,
+        "trusted_audit_keys": len(audit_trusted),
+    }
+    app.state.allow_legacy_envelope_v1 = mode == "offline" and not is_prod and env.get(
+        "ALLOW_LEGACY_ENVELOPE_V1", "false").lower() in ("true", "1", "yes")
+    app.state.legacy_plaintext_evidence = app.state.vault_config["legacy_plaintext_evidence_enabled"]
+    app.state.auth_provider = None  # optional trusted provider; JWT/database auth remains the default
+    app.state.stub_staff_auth_permitted = mode == "offline" and not is_prod and env.get(
+        "ALLOW_STUB_STAFF_AUTH", "true").lower() in ("true", "1", "yes")
     app.state.demo_permitted = (not is_prod) and demo_mode and mode == "offline"
     app.state.admin_key = (env.get("STUB_ADMIN_KEY", "adm") if app_env == "development" else "")
     app.state.staff_invite_ttl_seconds = float(env.get("STAFF_INVITE_TTL_SECONDS", "86400"))
@@ -325,6 +441,7 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
                 "state_path": str(store.path) if store.is_durable else None,
             },
             "demo_permitted": getattr(request.app.state, "demo_permitted", False),
+            "vault": getattr(request.app.state, "vault_config", {}),
             "complaint_submissions_enabled": False,
             "note": "Synthetic/local API readiness only; no production data operations are enabled.",
         }
@@ -332,7 +449,7 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
     app.include_router(build_router(enroll_guard=enroll_guard, case_guard=case_guard))
     app.include_router(build_api_router())
     app.include_router(build_hr_router())
-    if app.state.admin_key:
+    if app_env == "development" and mode == "offline" and app.state.admin_key:
         app.include_router(build_admin_router())
     for legacy_router in (legacy_reports.router, legacy_credentials.router, legacy_committees.router,
                           legacy_challenges.router, legacy_witnesses.router, legacy_messages.router,

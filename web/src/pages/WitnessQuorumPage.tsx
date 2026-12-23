@@ -102,7 +102,7 @@ export function WitnessQuorumPage() {
     if (!silent) setDataLoading(false);
   };
 
-  useAutoRefresh((isCurrent, initial) => loadCaseData(!initial, isCurrent), [selectedCaseId]);
+  useAutoRefresh((isCurrent, initial) => loadCaseData(!initial, isCurrent), [selectedCaseId, currentUser.id]);
 
   // Pre-fill next witness alias suggested
   useEffect(() => {
@@ -135,7 +135,7 @@ export function WitnessQuorumPage() {
         setIssuedCode({ alias: res.data.anonymousAlias, code: res.data.witnessCode });
       }
       setSuccessNotice(
-        `✓ Invitation for "${alias}" created and cryptographically sealed. Outbound notification delivery is pending server SMTP configuration.`
+        `Invitation for "${alias}" created. Give the witness their private code to enter in the employee app. Automatic notifications are not connected.`
       );
       refreshDashboard();
       loadCaseData(true);

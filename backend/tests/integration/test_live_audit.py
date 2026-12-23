@@ -135,11 +135,7 @@ def test_live_audit_append_idempotency_chain_fork_guard_and_anchor(live: LiveCon
 
 
 def test_live_audit_function_uses_existing_hashtextextended(live: LiveContext):
-    """Regression check for the live 0053 drift (hashtexttextended does not exist).
-
-    Existing applied migration files must not be edited; a later migration (0056)
-    must replace this function. Before that fix this assertion fails.
-    """
+    """Regression check that additive migration 0056 repaired live 0053 drift."""
     with readonly_connection() as conn:
         row = conn.execute(
             "select pg_get_functiondef("

@@ -36,7 +36,7 @@ void main() {
       );
       await expectLater(zk.enroll('wrong-code'), throwsA(isA<ApiFailure>()));
       await zk.enroll('DEMO-INVITE');
-      await zk.enroll('DEMO-INVITE'); // idempotent
+      await expectLater(zk.enroll('DEMO-INVITE'), throwsA(isA<ApiFailure>()));
       expect(await zk.isEnrolled(), isTrue);
 
       final file = File(

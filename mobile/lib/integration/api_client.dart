@@ -3,9 +3,10 @@ import 'package:dio/dio.dart';
 /// A request the API refused. [reason] is the contract's `detail.reason` code (e.g. replay, bad_enroll_code,
 /// case_not_found), or `network_error` / `server_error` when there is no body to read.
 class ApiFailure implements Exception {
-  ApiFailure(this.reason, [this.status]);
+  ApiFailure(this.reason, [this.status, this.flags = const []]);
   final String reason;
   final int? status;
+  final List<String> flags;
   @override
   String toString() => 'ApiFailure($status, $reason)';
 }
@@ -39,7 +40,10 @@ class IncognitoApi {
       final reason = detail is Map && detail['reason'] is String
           ? detail['reason'] as String
           : (e.response == null ? 'network_error' : 'server_error');
-      throw ApiFailure(reason, e.response?.statusCode);
+      final flags = detail is Map && detail['flags'] is List
+          ? (detail['flags'] as List).whereType<String>().toList()
+          : <String>[];
+      throw ApiFailure(reason, e.response?.statusCode, flags);
     }
   }
 
@@ -94,6 +98,43 @@ class IncognitoApi {
       data: FormData.fromMap({
         'file': await MultipartFile.fromFile(path, filename: name),
       }),
+      options: _bearer(token),
+    ),
+  );
+
+  /// Public keys of the recipients authorized for this case (Phase 04 vault).
+  Future<Json> vaultRecipientKeys(String caseId, String token) => _call(
+    () => _dio.get(
+      '/reports/${Uri.encodeComponent(caseId)}/vault-recipient-keys',
+      options: _bearer(token),
+    ),
+  );
+
+  /// Uploads client-encrypted evidence: JSON envelope metadata + raw ciphertext bytes only.
+  Future<Json> uploadVaultEvidence(
+    String caseId,
+    String token,
+    String envelopeJson,
+    List<int> ciphertext,
+    String name,
+  ) async => _call(
+    () async => _dio.post(
+      '/reports/${Uri.encodeComponent(caseId)}/evidence/vault',
+      data: FormData.fromMap({
+        'envelope': envelopeJson,
+        'file': MultipartFile.fromBytes(ciphertext, filename: 'ciphertext.bin'),
+      }),
+      options: _bearer(token),
+    ),
+  );
+
+  Future<Json> vaultEnvelope(
+    String caseId,
+    String token,
+    String evidenceId,
+  ) => _call(
+    () => _dio.get(
+      '/reports/${Uri.encodeComponent(caseId)}/evidence/${Uri.encodeComponent(evidenceId)}/vault',
       options: _bearer(token),
     ),
   );

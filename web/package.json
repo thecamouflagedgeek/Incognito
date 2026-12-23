@@ -8,9 +8,11 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint src",
     "preview": "vite preview",
-    "test:browser": "node test/auto-refresh.mjs"
+    "test:browser": "node test/auto-refresh.mjs",
+    "test:vault": "node --experimental-transform-types test/vault-vectors.test.mjs"
   },
   "dependencies": {
+    "@noble/curves": "^2.5.1",
     "@tailwindcss/vite": "^4.3.3",
     "lucide-react": "^1.55.0",
     "react": "^19.2.8",

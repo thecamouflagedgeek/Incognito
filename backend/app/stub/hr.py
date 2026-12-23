@@ -8,9 +8,11 @@ access rules the dashboard used to check in the browser:
 - Only independent_reviewer / administrator decide challenges; only the assigned investigator / administrator
   invites witnesses; witness responses are masked for everyone else.
 
-Auth: verified Supabase Auth bearer JWTs (app.core.staff_auth). Every route declares an explicit policy
-(app.core.authorization); routes without one are denied by default. X-Stub-Admin + X-Staff-Id remain only as a
-development stand-in (APP_ENV=development).
+Authentication uses verified Supabase Auth bearer JWTs and database-authoritative staff roles
+(app.core.staff_auth). Deployments may alternatively install a trusted server-side
+`app.state.auth_provider` implementing `verify(request)`; client-supplied identity headers are never trusted
+when that provider is configured. Every route declares an explicit policy; routes without one are denied by default.
+X-Stub-Admin + X-Staff-Id remain a development-only stand-in.
 """
 import base64
 import hashlib
@@ -32,6 +34,7 @@ from app.stub.api import (_chain, _store, add_message, create_invitation, decide
 from app.stub import intelligence, persist
 from app.stub.store import DEFAULT_REPLACEMENT, STAFF, Case, ChallengeRec, committee_entry, new_id, now, token_hash
 from app.utils.pdf_generator import investigation_pdf
+from app.integrity.evidence import verify_evidence as build_evidence_report
 
 _CATEGORY = {"Sexual Harassment": "sexual_harassment", "Discrimination": "discrimination",
              "Fraud": "whistleblowing_bribery", "Retaliation": "workplace_retaliation"}
@@ -51,6 +54,10 @@ _AUDIT_TYPE = {"complaint_submitted": "complaint_sealed_zkp", "committee_assigne
 _VERIFY = {"verified": "verified_commitment", "pending_anchor": "pending_verification",
            "tampered": "verification_failed", "chain_broken": "verification_failed",
            "anchor_mismatch": "verification_failed"}
+
+
+def _offline_anchor_status(request) -> bool:
+    return getattr(request.app.state, "chain_mode", "") == "offline"
 
 
 def staff(request: Request) -> Staff:
@@ -133,18 +140,29 @@ def _evidence_status(request: Request, case: Case, verification) -> dict[str, st
             for c in verification.events if c.event_type == "evidence_sealed"}
 
 
+def _membership(request: Request, case: Case) -> str:
+    if _offline_anchor_status(request):
+        return "offline_demo"
+    return "verified" if _chain(request).zk.receipt_matches(case) else "unverified"
+
+
 def complaint_dto(request: Request, case: Case, verification=None) -> dict:
     p = case.payload
     cat = _category(case)
     sev = case.severity or intelligence.severity(p["title"], p["description"], p["category"])
     ev_status = _evidence_status(request, case, verification)
+    membership = _membership(request, case)
     evidence = [{
         "id": e.evidence_id, "name": e.name, "size": f"{e.size / 1024:.1f} KB", "mimeType": e.mime,
         "sha256Hash": e.sha256, "zkpCommitment": case.nullifier, "uploadTimestamp": case.created_at,
         "verificationStatus": {"verified": "verified", "pending_anchor": "pending"}.get(
             ev_status.get(e.evidence_id, "verified"), "tampered"),
         "storagePath": f"stub://{case.case_id}/{e.evidence_id}",
-        "integrityFlags": list(e.flags)} for e in case.evidence]
+        "integrityFlags": list(e.flags),
+        "encrypted": bool(e.encrypted), "vaultVersion": e.vault_version or None,
+        "vault": ({"scheme": "client-side AES-256-GCM", "version": e.vault_version,
+                   "recipients": [g["recipient_id"] for g in (e.envelope or {}).get("key_grants", [])]}
+                  if e.encrypted else None)} for e in case.evidence]
     status = _status(request, case)
     pending = next((c for c in case.challenges if c.status == "pending_review"), None)
     return {
@@ -155,7 +173,8 @@ def complaint_dto(request: Request, case: Case, verification=None) -> dict:
         "departmentScope": "Organisation-wide", "assignedInvestigatorId": case.investigator_id,
         "committeeMemberIds": [m["member_id"] for m in case.committee], "revokedMemberIds": list(case.revoked_ids),
         "activeChallengeId": pending.challenge_id if pending else None, "evidence": evidence,
-        "blockchainSealTx": case.proof_tx, "zkpNullifierHash": case.nullifier,
+        "membershipVerification": membership, "zkpNullifierHash": case.nullifier,
+        "blockchainSealTx": case.proof_tx if membership == "verified" else "",
         "witnessQuorumActive": status == "witness_quorum_active", "requiredNextAction": _next_action(status),
         "resolution": case.resolution, "hasSubjectRef": case.subject_ref is not None}
 
@@ -176,13 +195,12 @@ def _audit_details(event_type: str, data: dict, offline: bool = False) -> tuple[
     return {
         "complaint_submitted": (("Employee (offline test chain: proof not checked)", "Anonymous report sealed. Offline "
                                  "test chain: the Semaphore proof was not checked cryptographically.") if offline else
-                                ("Employee (ZK proof verified)", "Anonymous report sealed; Semaphore proof validated "
-                                 "on-chain.")),
+                                ("Anonymous reporter", "Report submitted. See the membership verification status.")),
         "case_classified": ("Classification engine", f"Classified as {data.get('category')}."),
         "committee_assigned": ("Case assignment", "Committee assigned: "
                                + ", ".join(name(i) for i in data.get("member_ids", [])) + "."),
         "status_changed": ("Workflow", f"Status changed from {data.get('from')} to {data.get('to')}."),
-        "challenge_filed": ("Employee (ZK proof verified)", f"Committee challenge filed against "
+        "challenge_filed": ("Reporter (offline demo)" if offline else "Anonymous reporter", f"Committee challenge filed against "
                             f"{name(data.get('member_id'))}."),
         "challenge_decided": (name(data.get("reviewer_id")), f"Challenge {data.get('challenge_id')} "
                               f"{data.get('decision')}."),
@@ -212,14 +230,17 @@ def audit_dtos(request: Request, case: Case) -> list[dict]:
     out = []
     for e in chain.verifier.verify(case.case_id).events:
         r = receipts.get(e.seq)
-        actor, details = _audit_details(e.event_type, stored[e.seq].payload.get("data", {}),
-                                        request.app.state.chain_mode == "offline")
+        offline = _offline_anchor_status(request)
+        actor, details = _audit_details(e.event_type, stored[e.seq].payload.get("data", {}), offline)
         out.append({
             "id": f"{case.case_id}-{e.seq}", "complaintId": case.case_id,
             "eventType": _AUDIT_TYPE.get(e.event_type, e.event_type), "timestamp": e.at, "actorRef": actor,
             "details": details, "sha256Proof": r.commitment.removeprefix("0x") if r else "",
-            "merkleRoot": r.entry_hash if r else "", "blockNumber": (r.anchor_block or 0) if r else 0,
-            "txHash": (r.anchor_tx or "") if r else "", "verificationStatus": _VERIFY[e.status]})
+            "merkleRoot": r.entry_hash if r else "",
+            "blockNumber": 0 if offline else ((r.anchor_block or 0) if r else 0),
+            "txHash": "" if offline else ((r.anchor_tx or "") if r else ""),
+            # Offline simulated anchors never report an externally verified commitment.
+            "verificationStatus": "pending_verification" if offline else _VERIFY[e.status]})
     return out
 
 
@@ -480,6 +501,12 @@ def build_hr_router() -> APIRouter:
         ev = next((e for e in c.evidence if e.evidence_id == evidence_id), None)
         if ev is None:
             raise HTTPException(404, {"reason": "evidence_not_found"})
+        if ev.encrypted:
+            raise HTTPException(409, {"reason": "client_side_decryption_required",
+                                      "message": "This evidence is encrypted in the vault. Fetch its envelope and decrypt it on the authorized client."})
+        if not getattr(request.app.state, "legacy_plaintext_evidence", False):
+            raise HTTPException(410, {"reason": "legacy_plaintext_evidence_disabled",
+                                      "message": "Plaintext evidence retrieval is disabled."})
         store = _store(request)
         with store.lock:
             _chain(request).audit.record(c.case_id, "evidence_viewed", {"evidence_id": evidence_id, "staff_id": user.id})
@@ -487,6 +514,22 @@ def build_hr_router() -> APIRouter:
         return Response(store.evidence_content(c.case_id, ev), media_type=ev.mime,
                         headers={"X-Content-SHA256": ev.sha256, "Cache-Control": "no-store",
                                  "Content-Disposition": "inline", "X-Content-Type-Options": "nosniff"})
+
+    @r.get("/cases/{case_id}/evidence/{evidence_id}/vault")
+    @policy("hr.evidence.vault.read", roles=ALL_STAFF)
+    def evidence_vault(request: Request, case_id: str, evidence_id: str, user: Staff = Depends(staff)):
+        """Authorized retrieval of the encrypted payload + key envelope. The server never decrypts it;
+        the authorized client unwraps its key grant and verifies the AES-GCM tag locally."""
+        c = _case_for(request, user, case_id)
+        vault = getattr(request.app.state, "vault", None)
+        if vault is None or getattr(vault, "config_error", None):
+            raise HTTPException(503, {"reason": "vault_unavailable", "message": "Evidence vault is not configured."})
+        ev, ciphertext = vault.get_encrypted(c, evidence_id)
+        store = _store(request)
+        with store.lock:
+            _chain(request).audit.record(c.case_id, "evidence_viewed", {"evidence_id": evidence_id, "staff_id": user.id})
+            store.save()
+        return vault.envelope_response(c, ev, ciphertext)
 
     @r.get("/cases/{case_id}/evidence/{evidence_id}/verify")
     @policy("hr.evidence.verify", roles=ALL_STAFF)
@@ -497,11 +540,81 @@ def build_hr_router() -> APIRouter:
             raise HTTPException(404, {"reason": "evidence_not_found"})
         verification = _chain(request).verifier.verify(case_id)
         status = _evidence_status(request, c, verification).get(evidence_id, "missing")
-        content = _store(request).evidence_bytes(case_id, {"evidence_id": evidence_id})
-        sha_ok = content is not None and content_sha256(content).removeprefix("0x") == ev.sha256
+        report = build_evidence_report(request, c, ev)
+        checks = report["checks"]
+        sha_ok = bool(checks["ciphertext_fingerprint"]["ok"])
         at = next((e.at for e in verification.events if e.event_type == "evidence_sealed"), None)
-        return {"verified": status == "verified" and sha_ok, "sha256Matches": sha_ok,
-                "zkpVerified": bool(c.nullifier), "anchorStatus": status, "blockTimestamp": at}
+        return {"verified": status in ("verified", "pending_anchor") and sha_ok
+                    and report["status"] in ("VERIFIED", "NOT_ANCHORED", "PARTIAL"),
+                "sha256Matches": sha_ok,
+                "zkpVerified": _membership(request, c) == "verified", "anchorStatus": status,
+                "verificationStatus": report["status"], "auditChainStatus": report["audit_chain_status"],
+                "encrypted": bool(ev.encrypted), "checks": checks,
+                "blockTimestamp": at, "note": report["note"]}
+
+    @r.get("/cases/{case_id}/integrity")
+    @policy("hr.cases.integrity", roles=ALL_STAFF)
+    def case_integrity(request: Request, case_id: str, user: Staff = Depends(staff)):
+        """Evidence + audit integrity report for the case."""
+        c = _case_for(request, user, case_id)
+        verification = _chain(request).verifier.verify(case_id)
+        reports = [build_evidence_report(request, c, e) for e in c.evidence]
+        failing = [r for r in reports if r["status"] == "FAILED"]
+        if failing or verification.verification_status == "FAILED":
+            status = "FAILED"
+        elif any(r["status"] == "UNVERIFIED" for r in reports) or verification.verification_status == "UNVERIFIED":
+            status = "UNVERIFIED"
+        elif verification.verification_status == "NOT_ANCHORED":
+            status = "NOT_ANCHORED"
+        elif verification.verification_status == "PARTIAL" or any(r["status"] == "PARTIAL" for r in reports):
+            status = "PARTIAL"
+        else:
+            status = "VERIFIED"
+        return {"case_id": case_id, "status": status,
+                "audit_chain": {"status": verification.verification_status, "ok": verification.ok,
+                                "anchoring_mode": verification.anchoring_mode,
+                                "anchor_error": verification.anchor_error},
+                "evidence": reports}
+
+    @r.get("/cases/{case_id}/verification-bundle")
+    @policy("hr.cases.verification_bundle", roles=ALL_STAFF)
+    def verification_bundle(request: Request, case_id: str, user: Staff = Depends(staff),
+                            include_evidence: bool = True):
+        from app.chain.bundle import build_verification_bundle
+        c = _case_for(request, user, case_id)
+        return build_verification_bundle(request, c, include_evidence=include_evidence)
+
+    @r.post("/cases/{case_id}/checkpoint", status_code=201)
+    @policy("hr.cases.checkpoint.create", roles=SUPERVISORY)
+    def create_checkpoint(request: Request, case_id: str, user: Staff = Depends(staff)):
+        c = _case_for(request, user, case_id)
+        if user.role not in ("independent_reviewer", "administrator", "hr_reviewer"):
+            raise _forbidden("403: Forbidden - Only oversight roles can sign audit checkpoints.")
+        svc = getattr(request.app.state, "checkpoints", None)
+        if svc is None or svc.signer is None or getattr(svc, "config_error", None):
+            raise HTTPException(503, {"reason": "checkpoint_signing_unavailable",
+                                      "message": "Audit checkpoint signing key is not configured."})
+        try:
+            cp = svc.create(c.case_id, _chain(request))
+        except Exception as exc:
+            from app.core.supabase_repo import PersistenceError
+            if isinstance(exc, PersistenceError):
+                raise HTTPException(503, {"reason": "checkpoint_store_unavailable", "message": str(exc)})
+            raise
+        return cp
+
+    @r.get("/cases/{case_id}/checkpoints")
+    @policy("hr.cases.checkpoints.list", roles=ALL_STAFF)
+    def list_checkpoints(request: Request, case_id: str, user: Staff = Depends(staff)):
+        c = _case_for(request, user, case_id)
+        svc = getattr(request.app.state, "checkpoints", None)
+        if svc is None:
+            return []
+        try:
+            return svc.list(c.case_id)
+        except Exception:
+            raise HTTPException(503, {"reason": "checkpoint_store_unavailable",
+                                      "message": "Audit checkpoint store is unavailable."})
 
     @r.get("/cases/{case_id}/related")
     @policy("hr.cases.related", roles=ALL_STAFF)
@@ -603,8 +716,7 @@ def build_hr_router() -> APIRouter:
         sections = [
             ("Case", f"Reference: {c.case_id}\nCategory: {p['category']}\nSeverity (triage): "
                      f"{(c.severity or {}).get('level', 'n/a')}\nStatus: {c.status}\nSubmitted: {c.created_at}\n"
-                     f"Reporter: anonymous (Semaphore proof, nullifier {c.nullifier[:16]}...)\n"
-                     f"Proof transaction: {c.proof_tx}"),
+                     f"Reporter membership: {_membership(request, c)}"),
             ("Report", f"Title: {p['title']}\nIncident date: {p.get('incident_date') or 'not given'}\n\n"
                        f"{p['description']}"),
             ("Committee", "\n".join(f"{m['name']} ({m['role']})" for m in c.committee)

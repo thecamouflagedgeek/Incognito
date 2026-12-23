@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/repository.dart';
+import '../../privacy/detector.dart';
 
 class StoryAttachment {
   const StoryAttachment(this.name, this.size, this.path);
@@ -59,12 +60,16 @@ class StoryDraft {
 }
 
 class StorySubmission {
-  StorySubmission(StoryDraft draft)
+  StorySubmission(StoryDraft draft, {this.reviewedHashes})
     : narrative = draft.narrative,
       suggestedCategories = List.unmodifiable(
         draft.suggestions.map((s) => s.category),
       ),
-      attachments = List.unmodifiable(draft.attachments);
+      attachments = List.unmodifiable([
+        for (final (i, file) in draft.attachments.indexed)
+          reviewedHashes == null ? file : StoryAttachment(neutralName(file.name, i), file.size, file.path),
+      ]);
+  final Map<String, String>? reviewedHashes;
   final String narrative;
   final List<String> suggestedCategories;
   final List<StoryAttachment> attachments;
@@ -138,7 +143,7 @@ class StorySession extends Notifier<StoryDraft> {
     state = const StoryDraft();
   }
 
-  Future<Report> submit({required bool explicitlyConfirmed}) async {
+  Future<Report> submit({required bool explicitlyConfirmed, String? reviewedText, Map<String, String>? reviewedHashes}) async {
     if (!explicitlyConfirmed || state.narrative.trim().isEmpty || _submitting) {
       throw StateError('Explicit confirmation and a narrative are required.');
     }
@@ -148,7 +153,7 @@ class StorySession extends Notifier<StoryDraft> {
         'The report submission contract is integration pending.',
       );
     }
-    final snapshot = StorySubmission(state);
+    final snapshot = StorySubmission(state.copyWith(narrative: reviewedText), reviewedHashes: reviewedHashes);
     _submitting = true;
     try {
       final report = await (repository as StoryReportRepository).submitStory(

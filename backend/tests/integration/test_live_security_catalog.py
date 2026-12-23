@@ -11,14 +11,14 @@ from tests.integration.live_support import LiveContext, readonly_connection
 PUBLIC_TABLES = (
     "reports", "report_workflow", "evidence_items", "committee_challenges",
     "witness_invitations", "investigation_messages", "audit_events",
-    "incident_correlations", "zk_members", "zk_nullifiers",
+    "incident_correlations", "zk_members", "zk_nullifiers", "audit_checkpoints", "zk_invites",
 )
 PRIVATE_TABLES = ("staff_identities", "staff_invitations", "enrollment_grants")
 RPC_NAMES = (
     "append_audit_event", "save_report_atomic", "resolve_staff_identity", "get_staff_identity",
     "save_staff_identity", "set_staff_disabled", "create_staff_invitation",
     "revoke_staff_invitation", "accept_staff_invitation", "create_enrollment_grant",
-    "consume_enrollment_grant",
+    "consume_enrollment_grant", "append_audit_event_guarded",
 )
 TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN")
 
@@ -74,6 +74,16 @@ def test_live_catalog_rls_policies_and_table_privileges(live: LiveContext):
         for privilege in ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN"):
             assert not _has_table_priv(conn, "service_role", "public.audit_events", privilege)
 
+        # New additive tables receive only the explicit service_role grants they need.
+        for privilege in ("SELECT", "INSERT"):
+            assert _has_table_priv(conn, "service_role", "public.audit_checkpoints", privilege)
+        for privilege in ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN"):
+            assert not _has_table_priv(conn, "service_role", "public.audit_checkpoints", privilege)
+        for privilege in ("SELECT", "INSERT", "DELETE"):
+            assert _has_table_priv(conn, "service_role", "public.zk_invites", privilege)
+        for privilege in ("UPDATE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN"):
+            assert not _has_table_priv(conn, "service_role", "public.zk_invites", privilege)
+
         # No mutation-adjacent privileges on canonical tables.
         canonical = PUBLIC_TABLES[:8]
         for table in canonical:
@@ -94,6 +104,7 @@ def test_live_catalog_rpc_security_and_triggers(live: LiveContext):
     with readonly_connection() as conn:
         rows = conn.execute(
             "select p.proname::text, p.prosecdef, p.proconfig, "
+            "exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0 and a.privilege_type = 'EXECUTE'), "
             "has_function_privilege('anon'::name, p.oid, 'EXECUTE'), "
             "has_function_privilege('authenticated'::name, p.oid, 'EXECUTE'), "
             "has_function_privilege('service_role'::name, p.oid, 'EXECUTE') "
@@ -102,10 +113,11 @@ def test_live_catalog_rpc_security_and_triggers(live: LiveContext):
         ).fetchall()
         by_name = {row[0]: row[1:] for row in rows}
         assert set(by_name) == set(RPC_NAMES), f"missing RPC(s): {sorted(set(RPC_NAMES) - set(by_name))}"
-        for name, (secdef, config, anon_exec, auth_exec, svc_exec) in by_name.items():
+        for name, (secdef, config, public_exec, anon_exec, auth_exec, svc_exec) in by_name.items():
             assert secdef is True, f"{name} is not SECURITY DEFINER"
             assert any(str(item).replace(" ", "") == "search_path=pg_catalog" for item in (config or [])), \
                 f"{name} does not pin search_path=pg_catalog: {config!r}"
+            assert public_exec is False, f"PUBLIC can execute {name}"
             assert anon_exec is False, f"anon can execute {name}"
             assert auth_exec is False, f"authenticated can execute {name}"
             assert svc_exec is True, f"service_role cannot execute {name}"

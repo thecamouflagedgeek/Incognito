@@ -89,3 +89,16 @@ No backend classification is implemented. Member 3 must provide an agreed statel
 The 11-test suite covers report isolation, discard, multiple categories, exact whitespace preservation, confirmation gating, failure retention, fresh-app defaults, sign-out and back navigation, plus the existing reporter journey.
 
 Tell Your Story final validation: `flutter analyze` passed with no issues; `flutter test --timeout 45s` passed all 11 tests; the Android debug APK was rebuilt successfully. Updated-device visual validation was not performed because the earlier emulator was no longer connected. Existing screenshots predate this feature.
+# Repeat reports for the local presentation
+
+With `CHAIN_MODE=offline`, run the phone app with
+`--dart-define=ZK_PROVER=offline --dart-define=DEMO_ALLOW_MULTIPLE_REPORTS=true`
+to submit multiple reports from the same enrolled phone in one day. Each fresh
+submission uses a new offline test nullifier; replaying the same proof is still
+rejected. The identity stays enrolled and committee challenge limits are unchanged.
+This setting defaults to false and does not affect the real WebView prover.
+Remove the flag or set it to false to restore the daily limit.
+An identical demo retry with no new attachments opens the existing case only
+when this phone owns its token and the narrative, title, categories, and date
+match. The confirmation explicitly says that no duplicate case was created.
+New scenarios can create new reports; backend duplicate-content rules still apply.

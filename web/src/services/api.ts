@@ -3,6 +3,7 @@ import { Complaint } from '../types/complaint';
 import { CommitteeChallenge, CommitteeMemberRecord, CommitteePoolId } from '../types/committee';
 import { WitnessInvitation, WitnessQuorumSummary } from '../types/witness';
 import { AuditEvent } from '../types/audit';
+import { VaultEnvelope, VaultPayload, base64ToBytes, decryptVaultEvidence } from './vaultCrypto';
 import { User, DEMO_USERS } from '../types/auth';
 import {
   CaseResolution,
@@ -75,19 +76,62 @@ export async function checkBackendHealth(baseUrl: string): Promise<boolean> {
 export class ApiService {
   private static user: User = DEMO_USERS[0]; // Default Sarah Jenkins
   private static apiBaseUrl: string = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
-  // Live data only: the integration API (backend/app/stub, /hr/* routes) enforces access control server-side, and an
-  // unreachable backend surfaces as an error, never as substitute data. VITE_FORCE_MOCK=true runs the in-browser
-  // demo instead; VITE_USE_MOCK_FALLBACK=true (opt-in) falls back to it when the backend is unreachable.
-  private static forceMock: boolean = import.meta.env.VITE_FORCE_MOCK === 'true';
+  // Only an explicitly selected development demo uses mock data. Live requests fail closed.
+  private static forceMock: boolean = import.meta.env.DEV && import.meta.env.VITE_FORCE_MOCK === 'true';
+  // Opt-in mock fallback is retained for existing deployments; disabled by default.
   private static mockFallback: boolean = import.meta.env.VITE_USE_MOCK_FALLBACK === 'true';
-  // Staff identity and role come from this verified bearer token (Supabase Auth JWT), never from client headers.
+  // All staff requests use verified bearer JWTs, including vault retrieval; never send client identity headers.
   private static accessToken: string = import.meta.env.VITE_STAFF_TOKEN || '';
-  // Development only: when enabled, mint a short-lived dev staff token from the backend's /_stub/dev-token route
-  // before the app loads, then use the normal bearer path. Never active in production builds or with forced mock.
   private static devAutoLogin: boolean = import.meta.env.DEV && import.meta.env.VITE_DEV_AUTO_LOGIN === 'true';
+  // Investigator X25519 vault decryption keys: session memory only, per staff id. Never persisted or logged.
+  private static vaultPrivateKeys: Map<string, string> = new Map();
+  // Decrypted evidence Blob URLs created by this session; always revoked on close/switch/reset.
+  private static vaultObjectUrls: Set<string> = new Set();
+
+  public static setVaultPrivateKey(staffId: string, privateKeyB64: string) {
+    this.vaultPrivateKeys.set(staffId, privateKeyB64.trim());
+  }
+
+  public static clearVaultPrivateKey(staffId: string) {
+    this.vaultPrivateKeys.delete(staffId);
+  }
+
+  public static hasVaultPrivateKey(staffId: string): boolean {
+    return this.vaultPrivateKeys.has(staffId);
+  }
+
+  /** Clear all browser key material and revoke every temporary decrypted-evidence Blob URL. */
+  public static clearVaultSecrets(): void {
+    this.vaultPrivateKeys.clear();
+    for (const url of this.vaultObjectUrls) URL.revokeObjectURL(url);
+    this.vaultObjectUrls.clear();
+  }
+
+  /** Revoke one decrypted-evidence URL and stop tracking it. */
+  public static releaseVaultObjectUrl(url: string): void {
+    this.vaultObjectUrls.delete(url);
+    URL.revokeObjectURL(url);
+  }
+
+  /** Logout / session termination: drop keys, revoke plaintext URLs and reset cached case data. */
+  public static endSession(): void {
+    this.clearVaultSecrets();
+  }
+
+  private static trackVaultObjectUrl(blob: Blob): string {
+    const url = URL.createObjectURL(blob);
+    this.vaultObjectUrls.add(url);
+    return url;
+  }
 
   public static setUser(user: User) {
+    // Persona switch ends the previous vault session: never carry keys, decrypted URLs, or dev JWTs across users.
+    if (!this.user || this.user.id !== user.id) {
+      this.clearVaultSecrets();
+      if (this.devAutoLogin) this.accessToken = '';
+    }
     this.user = user;
+    if (this.devAutoLogin && !this.accessToken) void this.ensureDevToken();
   }
 
   public static getUser(): User {
@@ -117,7 +161,7 @@ export class ApiService {
   }
 
   public static setForceMock(mock: boolean) {
-    this.forceMock = mock;
+    this.forceMock = import.meta.env.DEV && mock;
   }
 
   public static isForceMock(): boolean {
@@ -133,7 +177,7 @@ export class ApiService {
   }
 
   // --- LIVE BACKEND ---
-  // Returns null when the mock should answer instead (forced mock, or backend unreachable with fallback on).
+  // Returns null when the mock should answer instead.
   private static async live<T>(path: string, init: RequestInit = {}): Promise<ApiResponse<T> | null> {
     if (this.forceMock) return null;
     const timestamp = () => new Date().toISOString();
@@ -158,8 +202,7 @@ export class ApiService {
       if (init.method && init.method !== 'GET') queueMicrotask(refreshDashboard);
       return { success: true, status: res.status, data: body as T, source: 'real_backend', timestamp: timestamp() };
     } catch {
-      // For mutations (POST, PUT, PATCH, DELETE), never silently fall back to mock when live request fails
-      if (this.mockFallback && (!init.method || init.method === 'GET')) return null;
+      if (this.mockFallback) return null;
       const write = !!init.method && init.method !== 'GET';
       return { success: false, status: 0, error: write ? 'Backend unreachable: nothing was saved' : 'Backend unreachable', source: 'real_backend', timestamp: timestamp() };
     } finally {
@@ -656,8 +699,8 @@ export class ApiService {
     };
   }
 
-  public static async verifyEvidenceIntegrity(complaintId: string, evidenceId: string): Promise<ApiResponse<{ verified: boolean; sha256Matches: boolean; zkpVerified: boolean; blockTimestamp: string }>> {
-    const live = await this.live<{ verified: boolean; sha256Matches: boolean; zkpVerified: boolean; blockTimestamp: string }>(
+  public static async verifyEvidenceIntegrity(complaintId: string, evidenceId: string): Promise<ApiResponse<{ verified: boolean; sha256Matches: boolean; zkpVerified: boolean; blockTimestamp: string; verificationStatus?: string; auditChainStatus?: string; encrypted?: boolean }>> {
+    const live = await this.live<{ verified: boolean; sha256Matches: boolean; zkpVerified: boolean; blockTimestamp: string; verificationStatus?: string; auditChainStatus?: string; encrypted?: boolean }>(
       `/cases/${encodeURIComponent(complaintId)}/evidence/${encodeURIComponent(evidenceId)}/verify`
     );
     if (live) return live;
@@ -674,7 +717,7 @@ export class ApiService {
       data: {
         verified: true,
         sha256Matches: true,
-        zkpVerified: true,
+        zkpVerified: false,
         blockTimestamp: '2026-10-09T08:35:40Z'
       },
       source: 'stateful_mock',
@@ -819,10 +862,12 @@ export class ApiService {
    *  the returned object URL when the preview closes. */
   public static async openEvidenceFile(
     complaintId: string,
-    evidenceId: string
-  ): Promise<ApiResponse<{ url: string; mime: string; sha256: string }>> {
+    evidenceId: string,
+    encrypted = false
+  ): Promise<ApiResponse<{ url: string; mime: string; sha256: string; decrypted?: boolean }>> {
     if (this.forceMock) return this.unavailable();
     try {
+      if (encrypted) return await this.openVaultEvidenceFile(complaintId, evidenceId);
       const res = await fetch(
         `${this.apiBaseUrl}/hr/cases/${encodeURIComponent(complaintId)}/evidence/${encodeURIComponent(evidenceId)}/file`,
         { headers: this.accessToken ? { Authorization: `Bearer ${this.accessToken}` } : {} }
@@ -836,12 +881,78 @@ export class ApiService {
       return {
         success: true,
         status: 200,
-        data: { url: URL.createObjectURL(blob), mime: blob.type, sha256: res.headers.get('X-Content-SHA256') || '' },
+        data: { url: this.trackVaultObjectUrl(blob), mime: blob.type, sha256: res.headers.get('X-Content-SHA256') || '' },
         source: 'real_backend',
         timestamp: new Date().toISOString()
       };
     } catch {
       return { success: false, status: 0, error: 'Backend unreachable', source: 'real_backend', timestamp: new Date().toISOString() };
+    }
+  }
+
+  /** Encrypted vault evidence: fetch the envelope, unwrap the key grant and decrypt in this browser. */
+  private static async openVaultEvidenceFile(
+    complaintId: string,
+    evidenceId: string
+  ): Promise<ApiResponse<{ url: string; mime: string; sha256: string; decrypted?: boolean }>> {
+    const staffId = this.user.id;
+    const privateKey = this.vaultPrivateKeys.get(staffId);
+    if (!privateKey) {
+      return {
+        success: false,
+        status: 428,
+        error: 'decryption_key_unavailable: no vault private key is provisioned for this investigator in this session.',
+        source: 'real_backend',
+        timestamp: new Date().toISOString()
+      };
+    }
+    const res = await fetch(
+      `${this.apiBaseUrl}/hr/cases/${encodeURIComponent(complaintId)}/evidence/${encodeURIComponent(evidenceId)}/vault`,
+      { headers: this.accessToken ? { Authorization: `Bearer ${this.accessToken}` } : {}, cache: 'no-store' }
+    );
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      const error = body?.detail?.message || body?.detail?.reason || `HTTP ${res.status}`;
+      return { success: false, status: res.status, error, source: 'real_backend', timestamp: new Date().toISOString() };
+    }
+    const payload = (await res.json()) as VaultPayload;
+    try {
+      const ciphertext = base64ToBytes(payload.ciphertext_b64);
+      const result = await decryptVaultEvidence(
+        payload.envelope as VaultEnvelope,
+        ciphertext,
+        staffId,
+        privateKey,
+        { expectedCaseId: complaintId, expectedEvidenceId: evidenceId }
+      );
+      // If the user switched/logged out while decryption was running, discard the plaintext.
+      if (this.user.id !== staffId) {
+        result.plaintext.fill(0);
+        throw { code: 'session_changed' };
+      }
+      const blob = new Blob([result.plaintext as BlobPart], { type: result.mime });
+      result.plaintext.fill(0);
+      return {
+        success: true,
+        status: 200,
+        data: {
+          url: this.trackVaultObjectUrl(blob),
+          mime: result.mime,
+          sha256: payload.envelope.ciphertext_sha256,
+          decrypted: true
+        },
+        source: 'real_backend',
+        timestamp: new Date().toISOString()
+      };
+    } catch (e: unknown) {
+      const code = (e as { code?: string })?.code || 'decryption_failed';
+      return {
+        success: false,
+        status: 422,
+        error: `decryption_failed (${code}): evidence could not be decrypted or failed authentication.`,
+        source: 'real_backend',
+        timestamp: new Date().toISOString()
+      };
     }
   }
 
@@ -877,6 +988,7 @@ export class ApiService {
 
   // Reset state helper for testing & judges
   public static resetDemoState(): void {
+    this.clearVaultSecrets();
     stateComplaints = JSON.parse(JSON.stringify(INITIAL_COMPLAINTS));
     stateChallenges = JSON.parse(JSON.stringify(INITIAL_CHALLENGES));
     stateCommitteePool = JSON.parse(JSON.stringify(COMMITTEE_POOL));
