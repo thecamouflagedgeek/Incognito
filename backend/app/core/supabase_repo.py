@@ -136,6 +136,15 @@ class SupabaseRepository:
             raise PersistenceError(f"{what} failed") from exc
         return list(getattr(res, "data", None) or [])
 
+    def _rpc(self, name: str, params: dict, what: str) -> Any:
+        """Call a service-role-only database function; any failure is a PersistenceError."""
+        try:
+            res = self.client.rpc(name, params).execute()
+        except Exception as exc:
+            logger.error("Supabase RPC %s (%s) failed: %s", name, what, type(exc).__name__)
+            raise PersistenceError(f"{what} failed") from exc
+        return getattr(res, "data", None)
+
     def _enc(self, value: str, record: str, record_id: str, name: str) -> str:
         return self._crypto.encrypt_field(value, record, record_id, name).ciphertext
 
@@ -156,19 +165,9 @@ class SupabaseRepository:
     # ---- reports + workflow ---------------------------------------------------------------------------------------
 
     def save_report(self, case) -> None:
-        """Upsert the canonical report row and its workflow row. `case` is app.stub.store.Case."""
+        """Save the canonical report row and its workflow row in one transaction. `case` is app.stub.store.Case."""
         rid = report_row_id(case.case_id)
         payload = case.payload
-        self._run(self.client.table("reports").upsert({
-            "id": rid,
-            "public_reference": case.case_id,
-            "category": payload.get("category") or "Other",
-            "summary_ciphertext": self._enc(payload.get("title") or "", "report", rid, "summary"),
-            "description_ciphertext": self._enc(payload.get("description") or "", "report", rid, "description"),
-            "severity": severity_value(case.severity),
-            "status": report_status(case.status),
-            "updated_at": self._now(),
-        }, on_conflict="id"), f"save report {case.case_id}")
         state = {
             # The exact submitted payload: the Silent Audit sealed its hash, so it must round-trip byte for byte.
             "raw_payload": case.raw_payload,
@@ -194,13 +193,18 @@ class SupabaseRepository:
                                          "encrypted": False, "lifecycle": e.lifecycle})
                 for e in case.evidence},
         }
-        self._run(self.client.table("report_workflow").upsert({
-            "report_id": rid,
-            "lifecycle_stage": case.status,
-            "token_hash": case.token_hash,
-            "state_ciphertext": self._enc_json(state, "workflow", rid, "state"),
-            "updated_at": self._now(),
-        }, on_conflict="report_id"), f"save workflow for {case.case_id}")
+        self._rpc("save_report_atomic", {
+            "p_report_id": rid,
+            "p_public_reference": case.case_id,
+            "p_category": payload.get("category") or "Other",
+            "p_summary_ciphertext": self._enc(payload.get("title") or "", "report", rid, "summary"),
+            "p_description_ciphertext": self._enc(payload.get("description") or "", "report", rid, "description"),
+            "p_severity": severity_value(case.severity),
+            "p_status": report_status(case.status),
+            "p_lifecycle_stage": case.status,
+            "p_token_hash": case.token_hash,
+            "p_state_ciphertext": self._enc_json(state, "workflow", rid, "state"),
+        }, f"save report {case.case_id}")
 
     # ---- evidence ------------------------------------------------------------------------------------------------
 

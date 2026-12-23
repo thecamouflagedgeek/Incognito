@@ -156,6 +156,7 @@ class FakeSupabase:
         self.fail_on: set[str] = set()
         self.storage = Storage(self)
         self._serial = 0
+        self.rpc_calls: list[str] = []
         self._lock = threading.RLock()
 
     def table(self, name):
@@ -166,42 +167,82 @@ class FakeSupabase:
     def rpc(self, name, params=None):
         return RpcQuery(self, name, params or {})
 
+    # ---- service-role RPCs: the fake enforces the same atomic invariants as PostgreSQL ----------------------------
+
     def _rpc(self, name: str, params: dict):
         with self._lock:
-            if name != "append_audit_event_guarded":
-                raise DbError(f"function {name} does not exist")
-            if "audit_events" in self.fail_on:
-                raise DbError("audit_events unavailable")
-            report_id = params["p_report_id"]
-            metadata = copy.deepcopy(params["p_metadata"])
-            expected_seq = int(params["p_expected_seq"])
-            expected_prev = params["p_expected_prev"]
-            if int(metadata.get("seq", -1)) != expected_seq:
-                return [False]
-            chain_rows = [r for r in self.rows["audit_events"]
-                          if r.get("report_id") == report_id and r.get("event_type") != "chain_anchor"]
-            chain_rows.sort(key=lambda r: int((r.get("metadata") or {}).get("seq") or 0))
-            if chain_rows:
-                last = chain_rows[-1]
-                current_seq = int((last.get("metadata") or {}).get("seq") or 0)
-                current_hash = last.get("event_hash")
-            else:
-                current_seq, current_hash = 0, "0x" + "00" * 32
-            if current_seq != expected_seq - 1 or current_hash != expected_prev:
-                return [False]
-            self._serial += 1
-            row = {
-                "id": self._serial, "report_id": report_id, "event_type": params["p_event_type"],
-                "actor_role": params.get("p_actor_role", "system"), "metadata": metadata,
-                "previous_hash": params["p_previous_hash"], "event_hash": params["p_event_hash"],
-                "blockchain_tx_hash": params.get("p_blockchain_tx_hash"),
-                "created_at": f"2026-10-11T00:00:{self._serial % 60:02d}+00:00",
-            }
-            self._check_row("audit_events", row)
-            if self._conflicts("audit_events", row)[0] is not None:
-                raise DbError("duplicate key value violates unique constraint on audit_events")
-            self.rows["audit_events"].append(row)
-            return [True]
+            self.rpc_calls.append(name)
+            if name == "save_report_atomic":
+                return self._rpc_save_report_atomic(params)
+            if name == "append_audit_event":
+                return self._rpc_append_audit_event(params)
+            raise DbError(f'function "{name}" does not exist')
+
+    def _rpc_save_report_atomic(self, p):
+        if "reports" in self.fail_on or "report_workflow" in self.fail_on:
+            raise DbError("relation unavailable")
+        for key in ("p_report_id", "p_public_reference", "p_token_hash"):
+            if not p.get(key):
+                raise DbError("report_invalid")
+        reports_snapshot = copy.deepcopy(self.rows["reports"])
+        workflow_snapshot = copy.deepcopy(self.rows["report_workflow"])
+        try:
+            self._execute_locked(self.table("reports").upsert({
+                "id": p["p_report_id"], "public_reference": p["p_public_reference"],
+                "category": p["p_category"], "summary_ciphertext": p["p_summary_ciphertext"],
+                "description_ciphertext": p["p_description_ciphertext"], "severity": p["p_severity"],
+                "status": p["p_status"], "updated_at": "2026-10-11T00:00:00+00:00",
+            }, on_conflict="id"))
+            self._execute_locked(self.table("report_workflow").upsert({
+                "report_id": p["p_report_id"], "lifecycle_stage": p["p_lifecycle_stage"],
+                "token_hash": p["p_token_hash"], "state_ciphertext": p["p_state_ciphertext"],
+                "updated_at": "2026-10-11T00:00:00+00:00",
+            }, on_conflict="report_id"))
+        except Exception:
+            self.rows["reports"] = reports_snapshot
+            self.rows["report_workflow"] = workflow_snapshot
+            raise
+        return None
+
+    def _rpc_append_audit_event(self, p):
+        if "audit_events" in self.fail_on:
+            raise DbError("relation unavailable")
+        report_id, event_type = p.get("p_report_id"), p.get("p_event_type")
+        actor_role, event_hash = p.get("p_actor_role"), p.get("p_event_hash")
+        if not report_id or not event_type or not actor_role or not event_hash:
+            raise DbError("audit_event_invalid")
+        rows = self.rows["audit_events"]
+        existing = next((r for r in rows if r["report_id"] == report_id and r["event_type"] == event_type
+                         and r["event_hash"] == event_hash), None)
+        if existing is not None:
+            return existing["id"]
+        metadata = copy.deepcopy(p.get("p_metadata") or {})
+        previous_hash = p.get("p_previous_hash")
+        if event_type != "chain_anchor":
+            raw_seq = metadata.get("seq")
+            if not isinstance(raw_seq, (int, str)) or not str(raw_seq).isdigit():
+                raise DbError("audit_sequence_invalid")
+            seq = int(raw_seq)
+            chain = [r for r in rows if r["report_id"] == report_id and r["event_type"] != "chain_anchor"]
+            chain.sort(key=lambda r: int((r.get("metadata") or {}).get("seq") or 0))
+            current_seq = int((chain[-1].get("metadata") or {}).get("seq") or 0) if chain else 0
+            current_hash = chain[-1]["event_hash"] if chain else "0x" + "0" * 64
+            if seq != current_seq + 1:
+                raise DbError("audit_sequence_conflict")
+            if previous_hash != current_hash:
+                raise DbError("audit_chain_conflict")
+        self._serial += 1
+        row = {
+            "id": self._serial, "report_id": report_id, "event_type": event_type,
+            "actor_role": actor_role, "metadata": metadata, "previous_hash": previous_hash,
+            "event_hash": event_hash, "blockchain_tx_hash": p.get("p_blockchain_tx_hash"),
+            "created_at": f"2026-10-11T00:00:{self._serial % 60:02d}+00:00",
+        }
+        self._check_row("audit_events", row)
+        if self._conflicts("audit_events", row)[0] is not None:
+            raise DbError("duplicate key value violates unique constraint on audit_events")
+        self.rows["audit_events"].append(row)
+        return row["id"]
 
     # ---- enforcement ----------------------------------------------------------------------------------------------
 

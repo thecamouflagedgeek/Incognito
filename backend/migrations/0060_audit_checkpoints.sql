@@ -18,5 +18,6 @@ create table if not exists public.audit_checkpoints (
 );
 create index if not exists audit_checkpoints_case_idx on public.audit_checkpoints (case_id, seq);
 alter table public.audit_checkpoints enable row level security;
-revoke all on table public.audit_checkpoints from anon, authenticated;
-revoke update, delete on table public.audit_checkpoints from public;
+revoke all on table public.audit_checkpoints from public, anon, authenticated;
+revoke update, delete, truncate on table public.audit_checkpoints from service_role;
+grant select, insert on table public.audit_checkpoints to service_role;

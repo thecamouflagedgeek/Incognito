@@ -16,6 +16,7 @@ EVENT_TYPES = frozenset({
     "challenge_decided",          # {challenge_id, decision, reviewer_id}
     "member_replaced",            # {old_member_id, new_member_id}
     "access_revoked",             # {member_id}
+    "access_denied",              # {member_id, reason}  (case-level authorization denial)
     "witness_quorum_started",     # {quorum_id, invited_count}
     "witness_response_recorded",  # {quorum_id, accepted_count, declined_count}
     "inbox_message",              # {message_id, direction, content_sha256}

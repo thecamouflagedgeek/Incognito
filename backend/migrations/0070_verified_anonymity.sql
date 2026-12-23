@@ -19,3 +19,5 @@ end $$;
 alter table zk_invites enable row level security;
 alter table zk_nullifiers enable row level security;
 alter table zk_members enable row level security;
+-- 0053 revoked default table grants; only the trusted backend role may redeem these.
+grant select, insert, delete on public.zk_invites to service_role;

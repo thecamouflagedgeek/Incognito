@@ -1,3 +1,13 @@
+-- ==============================================================================
+-- INCOGNITO 0040 (LEGACY / PARTIAL — DO NOT APPLY AS A WHOLE)
+--
+-- This file was written against a different chain schema (`audit_events` with
+-- case_id/seq/commitment columns and a separate `audit_anchors` table). The
+-- live canonical `public.audit_events` shape is defined by 0053 and the
+-- chain-owned `zk_members`/`zk_nullifiers` subset by 0055. Do not apply this
+-- file on the canonical project; only the `zk_*` tables were carried forward
+-- (in 0055), keeping their original columns. Kept for history only.
+-- ==============================================================================
 -- INCOGNITO chain tables (owner: Member 4). No foreign keys to employees, by design.
 create table if not exists zk_members (
   member_index        integer primary key,

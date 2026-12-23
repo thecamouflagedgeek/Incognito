@@ -1,10 +1,1353 @@
 openapi: 3.1.0
 info:
   title: INCOGNITO API
-  description: Privacy-first reporting API. Data operations fail closed until schema
-    and auth are verified.
+  description: Privacy-first reporting API with unified employee, HR, and chain routes.
   version: 0.1.0
 paths:
+  /health:
+    get:
+      tags:
+      - health
+      summary: Health
+      operationId: health_health_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+  /zk/group:
+    get:
+      summary: Group
+      operationId: group_zk_group_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+  /zk/scopes/complaint:
+    get:
+      summary: Complaint Scope
+      operationId: complaint_scope_zk_scopes_complaint_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+  /zk/scopes/challenge:
+    get:
+      summary: Challenge Scope
+      operationId: challenge_scope_zk_scopes_challenge_get
+      parameters:
+      - name: case_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      - name: member_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Member Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /zk/enroll:
+    post:
+      summary: Enroll
+      operationId: enroll_zk_enroll_post
+      parameters:
+      - name: x-enroll-code
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Enroll-Code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnrollIn'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /audit/cases/{case_id}/verify:
+    get:
+      summary: Verify
+      operationId: verify_audit_cases__case_id__verify_get
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /audit/cases/{case_id}/receipts:
+    get:
+      summary: Receipts
+      operationId: receipts_audit_cases__case_id__receipts_get
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /categories:
+    get:
+      summary: Categories
+      operationId: categories_categories_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+  /classify:
+    post:
+      summary: Classify
+      description: 'M3''s classifier (app/engines). Stateless: nothing is logged or
+        stored.'
+      operationId: classify_classify_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClassifyIn'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /reports:
+    post:
+      summary: Submit Report
+      operationId: submit_report_reports_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitReportIn'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /reports/{case_id}:
+    get:
+      summary: Get Report
+      operationId: get_report_reports__case_id__get
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /reports/{case_id}/evidence:
+    post:
+      summary: Upload Evidence
+      operationId: upload_evidence_reports__case_id__evidence_post
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Body_upload_evidence_reports__case_id__evidence_post'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /reports/{case_id}/evidence/{evidence_id}:
+    get:
+      summary: Evidence File
+      description: The reporter's own file, as stored (the cleaned copy staff see).
+        Only this case's token opens it.
+      operationId: evidence_file_reports__case_id__evidence__evidence_id__get
+      parameters:
+      - name: evidence_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Evidence Id
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /reports/{case_id}/challenge:
+    post:
+      summary: Challenge
+      operationId: challenge_reports__case_id__challenge_post
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChallengeIn'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /reports/{case_id}/reflection:
+    post:
+      summary: Reflection
+      operationId: reflection_reports__case_id__reflection_post
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReflectionIn'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /reports/{case_id}/messages:
+    get:
+      summary: Messages
+      operationId: messages_reports__case_id__messages_get
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      summary: Send Message
+      operationId: send_message_reports__case_id__messages_post
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MessageIn'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /witness-invitations:
+    get:
+      summary: Invitations
+      operationId: invitations_witness_invitations_get
+      parameters:
+      - name: x-witness-code
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Witness-Code
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /witness-invitations/{invitation_id}/respond:
+    post:
+      summary: Respond
+      operationId: respond_witness_invitations__invitation_id__respond_post
+      parameters:
+      - name: invitation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Invitation Id
+      - name: x-witness-code
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Witness-Code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WitnessResponseIn'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/me:
+    get:
+      tags:
+      - hr
+      summary: Me
+      operationId: me_hr_me_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+  /hr/cases:
+    get:
+      tags:
+      - hr
+      summary: Cases
+      operationId: cases_hr_cases_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+  /hr/cases/{case_id}:
+    get:
+      tags:
+      - hr
+      summary: Case
+      operationId: case_hr_cases__case_id__get
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/cases/{case_id}/committee:
+    post:
+      tags:
+      - hr
+      summary: Assign Committee
+      description: 'Seat a case committee. A seat must never route around the challenge
+        process: members removed by an upheld
+
+        challenge, or facing a pending one, cannot be seated, and the committee is
+        frozen while a challenge is open.'
+      operationId: assign_committee_hr_cases__case_id__committee_post
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommitteeAssignIn'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/cases/{case_id}/messages:
+    get:
+      tags:
+      - hr
+      summary: Messages
+      operationId: messages_hr_cases__case_id__messages_get
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - hr
+      summary: Send
+      operationId: send_hr_cases__case_id__messages_post
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HrMessageIn'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/challenges:
+    get:
+      tags:
+      - hr
+      summary: Challenges
+      operationId: challenges_hr_challenges_get
+      parameters:
+      - name: pool_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pool Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/challenges/{challenge_id}:
+    get:
+      tags:
+      - hr
+      summary: Challenge
+      operationId: challenge_hr_challenges__challenge_id__get
+      parameters:
+      - name: challenge_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Challenge Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/challenges/{challenge_id}/decide:
+    post:
+      tags:
+      - hr
+      summary: Decide
+      operationId: decide_hr_challenges__challenge_id__decide_post
+      parameters:
+      - name: challenge_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Challenge Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecideIn'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/cases/{case_id}/witnesses:
+    get:
+      tags:
+      - hr
+      summary: Witnesses
+      operationId: witnesses_hr_cases__case_id__witnesses_get
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - hr
+      summary: Invite
+      operationId: invite_hr_cases__case_id__witnesses_post
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WitnessInviteIn'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/cases/{case_id}/witness-summary:
+    get:
+      tags:
+      - hr
+      summary: Witness Summary
+      operationId: witness_summary_hr_cases__case_id__witness_summary_get
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/audit:
+    get:
+      tags:
+      - hr
+      summary: Audit
+      operationId: audit_hr_audit_get
+      parameters:
+      - name: case_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Case Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/cases/{case_id}/evidence/{evidence_id}/file:
+    get:
+      tags:
+      - hr
+      summary: Evidence File
+      description: The stored (cleaned) evidence file. Same access rules as the case;
+        every opening is audited.
+      operationId: evidence_file_hr_cases__case_id__evidence__evidence_id__file_get
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      - name: evidence_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Evidence Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/cases/{case_id}/evidence/{evidence_id}/verify:
+    get:
+      tags:
+      - hr
+      summary: Verify Evidence
+      operationId: verify_evidence_hr_cases__case_id__evidence__evidence_id__verify_get
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      - name: evidence_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Evidence Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/cases/{case_id}/related:
+    get:
+      tags:
+      - hr
+      summary: Related Cases
+      description: Incident Correlation + Repeat Allegation Intelligence for one case,
+        over cases this user may access.
+      operationId: related_cases_hr_cases__case_id__related_get
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/patterns:
+    get:
+      tags:
+      - hr
+      summary: Patterns
+      description: 'Pattern Intelligence: repeat-subject clusters (structured reference)
+        and correlated case pairs.'
+      operationId: patterns_hr_patterns_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+  /hr/cases/{case_id}/resolve:
+    post:
+      tags:
+      - hr
+      summary: Resolve
+      operationId: resolve_hr_cases__case_id__resolve_post
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveIn'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/insights:
+    get:
+      tags:
+      - hr
+      summary: Insights
+      description: 'Reflect & Reform: aggregate reporter feedback. Suppressed below
+        k responses so no rating is attributable.'
+      operationId: insights_hr_insights_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+  /hr/cases/{case_id}/export.pdf:
+    get:
+      tags:
+      - hr
+      summary: Export Pdf
+      description: 'Legal Evidence Package (M3''s PDF generator): case record, challenge
+        history, evidence manifest with hashes,
+
+        and the Silent Audit trail with Polygon anchors, so a third party can re-verify
+        it. The export is audited.'
+      operationId: export_pdf_hr_cases__case_id__export_pdf_get
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/committee-pool:
+    get:
+      tags:
+      - hr
+      summary: Pool
+      operationId: pool_hr_committee_pool_get
+      parameters:
+      - name: pool_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pool Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/staff-invitations:
+    post:
+      tags:
+      - hr
+      summary: Create Staff Invitation
+      description: Onboard staff by invitation only. The inviter selects the role;
+        the invitee cannot assign one.
+      operationId: create_staff_invitation_hr_staff_invitations_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StaffInviteIn'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/onboarding/accept:
+    post:
+      tags:
+      - hr
+      summary: Accept Staff Invitation
+      description: 'Redeem a single-use, expiring staff invitation using a verified
+        Bearer JWT.
+
+
+        The inviter selects the role; the invitee cannot assign one. The Auth subject
+        comes only from the verified
+
+        token (never a client-supplied staff id), and an email-bound invitation requires
+        the confirmed email from
+
+        the trusted Auth lookup.'
+      operationId: accept_staff_invitation_hr_onboarding_accept_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OnboardingAcceptIn'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /hr/enrollment-invitations:
+    post:
+      tags:
+      - hr
+      summary: Issue Enrollment Invitation
+      description: Issue a single-use, expiring employee ZK-enrollment code. The code
+        is returned once.
+      operationId: issue_enrollment_invitation_hr_enrollment_invitations_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnrollmentInviteIn'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /_stub/dev-token:
+    post:
+      summary: Dev Token
+      description: 'Development-only stand-in for Supabase Auth: mint a short-lived
+        bearer token for a seeded staff record.
+
+        The route is only mounted in APP_ENV=development and the signing secret only
+        exists there.'
+      operationId: dev_token__stub_dev_token_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DevTokenIn'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /_stub/cases:
+    get:
+      summary: Cases
+      operationId: cases__stub_cases_get
+      parameters:
+      - name: x-stub-admin
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Stub-Admin
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /_stub/reports/{case_id}/investigator-message:
+    post:
+      summary: Investigator Message
+      operationId: investigator_message__stub_reports__case_id__investigator_message_post
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      - name: x-stub-admin
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Stub-Admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvestigatorMessageIn'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /_stub/reports/{case_id}/status:
+    post:
+      summary: Status
+      operationId: status__stub_reports__case_id__status_post
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      - name: x-stub-admin
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Stub-Admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatusIn'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /_stub/reports/{case_id}/challenges/{challenge_id}/decide:
+    post:
+      summary: Decide
+      operationId: decide__stub_reports__case_id__challenges__challenge_id__decide_post
+      parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Case Id
+      - name: challenge_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Challenge Id
+      - name: x-stub-admin
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Stub-Admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionIn'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /_stub/witness-invitations:
+    post:
+      summary: Invite
+      operationId: invite__stub_witness_invitations_post
+      parameters:
+      - name: x-stub-admin
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Stub-Admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InviteIn'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/v1/reports:
     post:
       tags:
@@ -410,18 +1753,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
-  /health:
-    get:
-      tags:
-      - health
-      summary: Health
-      operationId: health_health_get
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema: {}
 components:
   schemas:
     Body_upload_evidence_api_v1_reports__reference__evidence_post:
@@ -429,11 +1760,23 @@ components:
         file:
           type: string
           format: binary
+          contentMediaType: application/octet-stream
           title: File
       type: object
       required:
       - file
       title: Body_upload_evidence_api_v1_reports__reference__evidence_post
+    Body_upload_evidence_reports__case_id__evidence_post:
+      properties:
+        file:
+          type: string
+          format: binary
+          contentMediaType: application/octet-stream
+          title: File
+      type: object
+      required:
+      - file
+      title: Body_upload_evidence_reports__case_id__evidence_post
     ChallengeCreate:
       properties:
         report_reference:
@@ -452,6 +1795,13 @@ components:
           - reassign
           - recusal
           title: Requested Action
+        committee_member_ref:
+          anyOf:
+          - type: string
+            maxLength: 120
+            minLength: 1
+          - type: 'null'
+          title: Committee Member Ref
       type: object
       required:
       - report_reference
@@ -476,6 +1826,106 @@ components:
       - decision
       - rationale
       title: ChallengeDecision
+    ChallengeIn:
+      properties:
+        payload:
+          type: string
+          title: Payload
+        proof:
+          anyOf:
+          - $ref: '#/components/schemas/ProofIn'
+          - type: 'null'
+      type: object
+      required:
+      - payload
+      title: ChallengeIn
+    ClassifyIn:
+      properties:
+        text:
+          type: string
+          maxLength: 20000
+          minLength: 1
+          title: Text
+      type: object
+      required:
+      - text
+      title: ClassifyIn
+    CommitteeAssignIn:
+      properties:
+        member_ids:
+          items:
+            type: string
+          type: array
+          maxItems: 5
+          minItems: 1
+          title: Member Ids
+      type: object
+      required:
+      - member_ids
+      title: CommitteeAssignIn
+    DecideIn:
+      properties:
+        decision:
+          type: string
+          enum:
+          - approve
+          - reject
+          title: Decision
+        rationale:
+          type: string
+          maxLength: 5000
+          minLength: 15
+          title: Rationale
+        replacement_member_id:
+          type: string
+          title: Replacement Member Id
+          default: usr_priya
+      type: object
+      required:
+      - decision
+      - rationale
+      title: DecideIn
+    DecisionIn:
+      properties:
+        decision:
+          type: string
+          enum:
+          - upheld
+          - rejected
+          title: Decision
+      type: object
+      required:
+      - decision
+      title: DecisionIn
+    DevTokenIn:
+      properties:
+        staff_id:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Staff Id
+      type: object
+      required:
+      - staff_id
+      title: DevTokenIn
+    EnrollIn:
+      properties:
+        commitment:
+          type: integer
+          title: Commitment
+      type: object
+      required:
+      - commitment
+      title: EnrollIn
+    EnrollmentInviteIn:
+      properties:
+        employee_ref:
+          type: string
+          maxLength: 64
+          title: Employee Ref
+          default: employee
+      type: object
+      title: EnrollmentInviteIn
     HTTPValidationError:
       properties:
         detail:
@@ -485,6 +1935,43 @@ components:
           title: Detail
       type: object
       title: HTTPValidationError
+    HrMessageIn:
+      properties:
+        text:
+          type: string
+          maxLength: 5000
+          minLength: 1
+          title: Text
+      type: object
+      required:
+      - text
+      title: HrMessageIn
+    InvestigatorMessageIn:
+      properties:
+        text:
+          type: string
+          maxLength: 5000
+          minLength: 1
+          title: Text
+      type: object
+      required:
+      - text
+      title: InvestigatorMessageIn
+    InviteIn:
+      properties:
+        case_id:
+          type: string
+          title: Case Id
+        context:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Context
+      type: object
+      required:
+      - case_id
+      - context
+      title: InviteIn
     MessageCreate:
       properties:
         report_reference:
@@ -508,6 +1995,17 @@ components:
       - report_reference
       - body
       title: MessageCreate
+    MessageIn:
+      properties:
+        text:
+          type: string
+          maxLength: 5000
+          minLength: 1
+          title: Text
+      type: object
+      required:
+      - text
+      title: MessageIn
     MessageResponse:
       properties:
         message_id:
@@ -521,6 +2019,76 @@ components:
       - message_id
       - created_at
       title: MessageResponse
+    OnboardingAcceptIn:
+      properties:
+        token:
+          type: string
+          maxLength: 200
+          minLength: 8
+          title: Token
+      additionalProperties: false
+      type: object
+      required:
+      - token
+      title: OnboardingAcceptIn
+    ProofIn:
+      properties:
+        merkle_tree_depth:
+          type: integer
+          maximum: 32.0
+          minimum: 1.0
+          title: Merkle Tree Depth
+        merkle_tree_root:
+          type: integer
+          title: Merkle Tree Root
+        nullifier:
+          type: integer
+          title: Nullifier
+        message:
+          type: integer
+          title: Message
+        scope:
+          type: integer
+          title: Scope
+        points:
+          items:
+            type: integer
+          type: array
+          maxItems: 8
+          minItems: 8
+          title: Points
+      type: object
+      required:
+      - merkle_tree_depth
+      - merkle_tree_root
+      - nullifier
+      - message
+      - scope
+      - points
+      title: ProofIn
+      description: Wire format for a Semaphore proof (decimal strings or ints). Points
+        are Solidity-packed.
+    ReflectionIn:
+      properties:
+        fairness:
+          type: integer
+          maximum: 5.0
+          minimum: 1.0
+          title: Fairness
+        felt_safe:
+          type: boolean
+          title: Felt Safe
+        would_report_again:
+          type: boolean
+          title: Would Report Again
+      type: object
+      required:
+      - fairness
+      - felt_safe
+      - would_report_again
+      title: ReflectionIn
+      description: 'Reflect & Reform: structured, no free text, so feedback cannot
+        identify the reporter.'
     ReportCreate:
       properties:
         title:
@@ -595,6 +2163,108 @@ components:
       - reference
       - status
       title: ReportReceipt
+    ResolveIn:
+      properties:
+        outcome:
+          type: string
+          enum:
+          - substantiated
+          - partially_substantiated
+          - not_substantiated
+          - resolved_informally
+          title: Outcome
+        summary:
+          type: string
+          maxLength: 5000
+          minLength: 15
+          title: Summary
+        actions:
+          items:
+            type: string
+          type: array
+          maxItems: 10
+          title: Actions
+      type: object
+      required:
+      - outcome
+      - summary
+      title: ResolveIn
+    StaffInviteIn:
+      properties:
+        staff_id:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Staff Id
+        name:
+          type: string
+          maxLength: 120
+          minLength: 1
+          title: Name
+        title:
+          type: string
+          maxLength: 160
+          title: Title
+          default: ''
+        department:
+          type: string
+          maxLength: 160
+          title: Department
+          default: ''
+        role:
+          type: string
+          enum:
+          - hr_reviewer
+          - assigned_investigator
+          - committee_member
+          - independent_reviewer
+          - administrator
+          title: Role
+        invited_email:
+          anyOf:
+          - type: string
+            maxLength: 320
+          - type: 'null'
+          title: Invited Email
+        bound_auth_subject:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Bound Auth Subject
+      additionalProperties: false
+      type: object
+      required:
+      - staff_id
+      - name
+      - role
+      title: StaffInviteIn
+    StatusIn:
+      properties:
+        status:
+          type: string
+          enum:
+          - committee_assigned
+          - investigating
+          - resolved
+          - closed
+          title: Status
+      type: object
+      required:
+      - status
+      title: StatusIn
+    SubmitReportIn:
+      properties:
+        payload:
+          type: string
+          title: Payload
+        proof:
+          $ref: '#/components/schemas/ProofIn'
+      type: object
+      required:
+      - payload
+      - proof
+      title: SubmitReportIn
     ValidationError:
       properties:
         loc:
@@ -610,6 +2280,11 @@ components:
         type:
           type: string
           title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
       type: object
       required:
       - loc
@@ -633,6 +2308,21 @@ components:
       - report_reference
       - contact
       title: WitnessInvitationCreate
+    WitnessInviteIn:
+      properties:
+        alias:
+          type: string
+          maxLength: 80
+          title: Alias
+          default: ''
+        context:
+          type: string
+          maxLength: 2000
+          title: Context
+          default: You are invited to voluntarily assist with an authorized workplace
+            investigation.
+      type: object
+      title: WitnessInviteIn
     WitnessResponse:
       properties:
         status:
@@ -646,6 +2336,18 @@ components:
       - status
       - invitation_id
       title: WitnessResponse
+    WitnessResponseIn:
+      properties:
+        response:
+          type: string
+          enum:
+          - accept
+          - decline
+          title: Response
+      type: object
+      required:
+      - response
+      title: WitnessResponseIn
     WitnessTokenValidation:
       properties:
         token:

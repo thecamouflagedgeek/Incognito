@@ -39,12 +39,16 @@ components:
       type: apiKey
       in: header
       name: X-Enroll-Code
-      description: One-time code issued by HR (M2). Stub accepts STUB_ENROLL_CODES (default DEMO-INVITE).
+      description: Single-use, expiring employee ZK-enrollment code issued by HR (POST /hr/enrollment-invitations). Development seeds STUB_ENROLL_CODES (default DEMO-INVITE).
     witnessCode:
       type: apiKey
       in: header
       name: X-Witness-Code
       description: Code from a witness invitation, shared out of band.
+    staffBearer:
+      type: http
+      scheme: bearer
+      description: Supabase Auth JWT for /hr/* staff routes. Verified with JWKS (ES256/RS256) or an explicit legacy HS256 secret. Identity and role come from verified claims; stub headers work only when APP_ENV=development.
   schemas:
     Error:
       type: object

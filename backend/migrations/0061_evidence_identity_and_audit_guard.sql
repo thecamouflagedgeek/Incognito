@@ -15,7 +15,7 @@ create unique index if not exists evidence_items_report_evidence_uidx
 
 create unique index if not exists audit_events_report_seq_uidx
     on public.audit_events (report_id, ((metadata->>'seq')::integer))
-    where event_type <> 'chain_anchor';
+    where event_type <> 'chain_anchor' and (metadata->>'seq') ~ '^[0-9]+$';
 
 create or replace function public.append_audit_event_guarded(
     p_report_id uuid,
@@ -30,41 +30,27 @@ create or replace function public.append_audit_event_guarded(
 ) returns boolean
 language plpgsql
 security definer
-set search_path = public
+set search_path = pg_catalog
 as $$
-declare
-    current_seq integer;
-    current_hash text;
 begin
-    -- Transaction-scoped advisory lock per report/case serializes concurrent workers.
-    perform pg_advisory_xact_lock(hashtext(p_report_id::text));
-    select coalesce(max((metadata->>'seq')::integer), 0)
-      into current_seq
-      from public.audit_events
-     where report_id = p_report_id and event_type <> 'chain_anchor';
-    select event_hash
-      into current_hash
-      from public.audit_events
-     where report_id = p_report_id and event_type <> 'chain_anchor'
-     order by (metadata->>'seq')::integer desc
-     limit 1;
-    if current_hash is null then
-        current_hash := '0x' || repeat('00', 32);
-    end if;
-    if current_seq <> p_expected_seq - 1 or current_hash <> p_expected_prev then
+    -- Compatibility entry point only: canonical append_audit_event owns the single
+    -- database write implementation and applies the same per-report lock and chain checks.
+    if p_event_type = 'chain_anchor' or p_metadata is null or not (p_metadata ? 'seq')
+       or (p_metadata ->> 'seq') !~ '^[0-9]+$'
+       or (p_metadata ->> 'seq')::integer <> p_expected_seq
+       or p_previous_hash is distinct from p_expected_prev then
         return false;
     end if;
-    if (p_metadata->>'seq')::integer <> p_expected_seq then
-        return false;
-    end if;
-    insert into public.audit_events
-        (id, report_id, event_type, actor_role, metadata, previous_hash, event_hash, blockchain_tx_hash)
-    values
-        (gen_random_uuid(), p_report_id, p_event_type, p_actor_role, p_metadata,
-         p_previous_hash, p_event_hash, p_blockchain_tx_hash);
+    perform public.append_audit_event(p_report_id, p_event_type, p_actor_role, p_metadata,
+                                      p_previous_hash, p_event_hash, p_blockchain_tx_hash);
     return true;
+exception
+    when sqlstate 'P0001' then
+        return false;
 end;
 $$;
 
 revoke all on function public.append_audit_event_guarded(uuid, text, text, jsonb, text, text, integer, text, text)
-    from anon, authenticated;
+    from public, anon, authenticated;
+grant execute on function public.append_audit_event_guarded(uuid, text, text, jsonb, text, text, integer, text, text)
+    to service_role;

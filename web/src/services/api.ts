@@ -76,9 +76,14 @@ export async function checkBackendHealth(baseUrl: string): Promise<boolean> {
 export class ApiService {
   private static user: User = DEMO_USERS[0]; // Default Sarah Jenkins
   private static apiBaseUrl: string = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
-  // Only an explicitly selected demo uses mock data. Live requests always fail closed.
-  private static readonly forceMock: boolean = import.meta.env.DEV && import.meta.env.VITE_FORCE_MOCK === 'true';
-  private static stubAdminKey: string = import.meta.env.VITE_STUB_ADMIN_KEY || 'adm';
+  // Only an explicitly selected development demo uses mock data. Live requests fail closed.
+  private static forceMock: boolean = import.meta.env.DEV && import.meta.env.VITE_FORCE_MOCK === 'true';
+  // Opt-in mock fallback is retained for existing deployments; disabled by default.
+  private static mockFallback: boolean = import.meta.env.VITE_USE_MOCK_FALLBACK === 'true';
+  // All staff requests use verified bearer JWTs, including vault retrieval; never send client identity headers.
+  private static accessToken: string = import.meta.env.VITE_STAFF_TOKEN || '';
+  private static devAutoLogin: boolean = import.meta.env.DEV && import.meta.env.VITE_DEV_AUTO_LOGIN === 'true';
+  private static devTokenRefresh: Promise<void> | null = null;
   // Investigator X25519 vault decryption keys: session memory only, per staff id. Never persisted or logged.
   private static vaultPrivateKeys: Map<string, string> = new Map();
   // Decrypted evidence Blob URLs created by this session; always revoked on close/switch/reset.
@@ -121,13 +126,73 @@ export class ApiService {
   }
 
   public static setUser(user: User) {
-    // Persona switch ends the previous vault session: never carry keys or decrypted URLs across users.
-    if (!this.user || this.user.id !== user.id) this.clearVaultSecrets();
+    // Persona switch ends the previous vault session: never carry keys, decrypted URLs, or dev JWTs across users.
+    if (!this.user || this.user.id !== user.id) {
+      this.clearVaultSecrets();
+      if (this.devAutoLogin) this.accessToken = '';
+    }
     this.user = user;
+    if (this.devAutoLogin && !this.accessToken) void this.ensureDevToken();
   }
 
   public static getUser(): User {
     return this.user;
+  }
+
+  public static setAccessToken(token: string) {
+    this.accessToken = token;
+  }
+
+  public static async ensureDevToken(): Promise<void> {
+    if (!this.devAutoLogin || this.forceMock || this.accessToken) return;
+    if (this.devTokenRefresh) return this.devTokenRefresh;
+    this.devTokenRefresh = this.mintDevToken();
+    try {
+      await this.devTokenRefresh;
+    } finally {
+      this.devTokenRefresh = null;
+    }
+  }
+
+  private static async mintDevToken(): Promise<void> {
+    try {
+      const res = await fetch(`${this.apiBaseUrl}/_stub/dev-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ staff_id: this.user.id })
+      });
+      if (!res.ok) return;
+      const body = await res.json().catch(() => null);
+      if (typeof body?.access_token === 'string' && body.access_token) {
+        this.accessToken = body.access_token;
+      }
+    } catch {
+      // Leave unauthenticated; live requests surface the normal auth error.
+    }
+  }
+
+  /** Authenticated fetch with at most one dev-token refresh/retry after a 401.
+   *  Production and manually configured JWTs keep the original single-request behavior. */
+  private static async authenticatedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+    if (this.devAutoLogin && !this.forceMock) await this.ensureDevToken();
+    const requestWithToken = (token: string) => {
+      const headers = new Headers(init.headers);
+      if (token) headers.set('Authorization', `Bearer ${token}`);
+      return fetch(input, { ...init, headers });
+    };
+    const rejectedToken = this.accessToken;
+    const response = await requestWithToken(rejectedToken);
+    if (response.status !== 401 || !this.devAutoLogin || this.forceMock) return response;
+
+    // If another concurrent request already refreshed the credential, reuse it; otherwise mint once.
+    if (this.accessToken === rejectedToken) this.accessToken = '';
+    await this.ensureDevToken();
+    if (!this.accessToken || this.accessToken === rejectedToken) return response;
+    return requestWithToken(this.accessToken);
+  }
+
+  public static setForceMock(mock: boolean) {
+    this.forceMock = import.meta.env.DEV && mock;
   }
 
   public static isForceMock(): boolean {
@@ -150,15 +215,12 @@ export class ApiService {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20000);
     try {
-      const res = await fetch(`${this.apiBaseUrl}/hr${path}`, {
+      const headers = new Headers(init.headers);
+      if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+      const res = await this.authenticatedFetch(`${this.apiBaseUrl}/hr${path}`, {
         ...init,
         signal: init.signal ?? controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Stub-Admin': this.stubAdminKey,
-          'X-Staff-Id': this.user.id,
-          ...(init.headers || {})
-        }
+        headers
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) {
@@ -169,6 +231,7 @@ export class ApiService {
       if (init.method && init.method !== 'GET') queueMicrotask(refreshDashboard);
       return { success: true, status: res.status, data: body as T, source: 'real_backend', timestamp: timestamp() };
     } catch {
+      if (this.mockFallback) return null;
       const write = !!init.method && init.method !== 'GET';
       return { success: false, status: 0, error: write ? 'Backend unreachable: nothing was saved' : 'Backend unreachable', source: 'real_backend', timestamp: timestamp() };
     } finally {
@@ -834,9 +897,8 @@ export class ApiService {
     if (this.forceMock) return this.unavailable();
     try {
       if (encrypted) return await this.openVaultEvidenceFile(complaintId, evidenceId);
-      const res = await fetch(
-        `${this.apiBaseUrl}/hr/cases/${encodeURIComponent(complaintId)}/evidence/${encodeURIComponent(evidenceId)}/file`,
-        { headers: { 'X-Stub-Admin': this.stubAdminKey, 'X-Staff-Id': this.user.id } }
+      const res = await this.authenticatedFetch(
+        `${this.apiBaseUrl}/hr/cases/${encodeURIComponent(complaintId)}/evidence/${encodeURIComponent(evidenceId)}/file`
       );
       if (!res.ok) {
         const body = await res.json().catch(() => null);
@@ -872,9 +934,9 @@ export class ApiService {
         timestamp: new Date().toISOString()
       };
     }
-    const res = await fetch(
+    const res = await this.authenticatedFetch(
       `${this.apiBaseUrl}/hr/cases/${encodeURIComponent(complaintId)}/evidence/${encodeURIComponent(evidenceId)}/vault`,
-      { headers: { 'X-Stub-Admin': this.stubAdminKey, 'X-Staff-Id': staffId }, cache: 'no-store' }
+      { cache: 'no-store' }
     );
     if (!res.ok) {
       const body = await res.json().catch(() => null);
@@ -926,9 +988,9 @@ export class ApiService {
   public static async downloadEvidencePackage(complaintId: string): Promise<ApiResponse<{ exportId: string }>> {
     if (this.forceMock) return this.unavailable();
     try {
-      const res = await fetch(`${this.apiBaseUrl}/hr/cases/${encodeURIComponent(complaintId)}/export.pdf`, {
-        headers: { 'X-Stub-Admin': this.stubAdminKey, 'X-Staff-Id': this.user.id }
-      });
+      const res = await this.authenticatedFetch(
+        `${this.apiBaseUrl}/hr/cases/${encodeURIComponent(complaintId)}/export.pdf`
+      );
       if (!res.ok) {
         const body = await res.json().catch(() => null);
         const error = body?.detail?.message || body?.detail?.reason || `HTTP ${res.status}`;

@@ -57,6 +57,8 @@ def test_full_workflow_uses_canonical_columns_encrypts_and_survives_restart(env,
         assert report["severity"] in {"low", "medium", "high", "critical"}
         assert "shouting" not in report["description_ciphertext"]  # encrypted before persistence
         assert db.rows["report_workflow"][0]["lifecycle_stage"] == "committee_assigned"
+        assert "save_report_atomic" in db.rpc_calls
+        assert "append_audit_event" in db.rpc_calls
 
         assert c.post(f"/reports/{case_id}/evidence", headers=auth(token),
                       files={"file": ("note.txt", b"meeting notes", "text/plain")}).status_code == 201

@@ -206,6 +206,9 @@ def _production_app(tmp_path, keys):
         AMOY_RPC_URL="http://127.0.0.1:1", RELAYER_PRIVATE_KEY="0x" + "0" * 63 + "1",
         SEMAPHORE_GROUP_ID="1", REGISTRY_ADDRESS="0x" + "11" * 20,
         SEMAPHORE_ADDRESS="0x" + "22" * 20, DATABASE_URL="postgresql://invalid:invalid@127.0.0.1:1/x",
+        SUPABASE_URL="https://example.supabase.co", SUPABASE_SECRET_KEY="test-placeholder",
+        SUPABASE_JWT_SECRET="test-only-production-jwt-secret-32-bytes-minimum",
+        STAFF_JWT_ISSUER="https://example.supabase.co/auth/v1",
         ANCHOR_INTERVAL_S="3600", ALLOW_LEGACY_PLAINTEXT_EVIDENCE="true")
     return create_app(env, supabase_client=FakeSupabase())
 
@@ -234,9 +237,9 @@ def test_production_rejects_legacy_plaintext_upload_and_retrieval(tmp_path, keys
     assert base64.b64encode(legacy_marker).decode() not in r2.text
     # No verified staff auth dependency yet: secure HR/vault routes fail closed (not demo identity).
     r3 = c.get(f"/hr/cases/{case.case_id}/evidence/EVD-LEGACY01/file", headers=STAFF_ELENA)
-    assert r3.status_code == 503 and r3.json()["detail"]["reason"] == "staff_auth_not_configured"
+    assert r3.status_code == 401 and r3.json()["detail"]["reason"] == "staff_auth_required"
     r4 = c.get(f"/hr/cases/{case.case_id}/evidence/EVD-LEGACY01/vault", headers=STAFF_ELENA)
-    assert r4.status_code == 503
+    assert r4.status_code == 401
     # With a verified auth provider installed, legacy retrieval is still rejected in production.
     app.state.auth_provider = _Provider()
     r5 = c.get(f"/hr/cases/{case.case_id}/evidence/EVD-LEGACY01/file", headers={})
