@@ -9,9 +9,7 @@
 """
 from __future__ import annotations
 
-import secrets
-import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
@@ -19,11 +17,8 @@ import jwt
 from fastapi import HTTPException, Request
 from pydantic import BaseModel
 
+from app.core.demo_staff_auth import DemoStaffAuth, is_demo_access_token
 from app.repositories.identity import STAFF_ROLES, is_uuid_subject, normalize_subject
-
-DEV_TOKEN_ISSUER = "incognito-dev"
-DEV_TOKEN_TTL_SECONDS = 300
-
 
 class Staff(BaseModel):
     id: str
@@ -38,9 +33,6 @@ class StaffAuthConfig:
     jwks_url: str | None = None
     issuer: str | None = None
     audience: str = "authenticated"
-    # Populated only for APP_ENV=development by create_app. Never read from environment in production.
-    dev_token_secret: str | None = None
-
     @classmethod
     def from_env(cls, env: dict[str, str]) -> "StaffAuthConfig":
         supabase_url = (env.get("SUPABASE_URL") or "").strip().rstrip("/")
@@ -67,23 +59,11 @@ def _unauthorized(reason: str = "staff_auth_required", message: str = "Valid sta
     return HTTPException(401, {"reason": reason, "message": message})
 
 
-def create_dev_token(subject: str, role: str, config: StaffAuthConfig,
-                     ttl_seconds: int = DEV_TOKEN_TTL_SECONDS) -> tuple[str, int]:
-    """Mint a short-lived HS256 development token. Requires a dev_token_secret (development only)."""
-    if not config.dev_token_secret:
-        raise RuntimeError("development tokens are disabled")
-    ttl = max(1, int(ttl_seconds))
-    now = int(time.time())
-    claims = {"sub": subject, "exp": now + ttl, "iat": now, "iss": DEV_TOKEN_ISSUER,
-              "aud": config.audience, "app_metadata": {"role": role}}
-    return jwt.encode(claims, config.dev_token_secret, algorithm="HS256"), ttl
-
-
 def verify_staff_token(token: str, config: StaffAuthConfig) -> dict[str, Any]:
     """Verify a Supabase Auth compatible JWT. Raises HTTPException(401) for any invalid token."""
     if not token:
         raise _unauthorized()
-    if not config.issuer and not config.dev_token_secret:
+    if not config.issuer:
         raise _unauthorized("auth_not_configured", "Staff auth issuer is not configured.")
     try:
         header = jwt.get_unverified_header(token)
@@ -102,8 +82,6 @@ def verify_staff_token(token: str, config: StaffAuthConfig) -> dict[str, Any]:
                 attempts.append((key, config.issuer, [alg]))
             except Exception:
                 attempts = []
-    if config.dev_token_secret and alg == "HS256":
-        attempts.append((config.dev_token_secret, DEV_TOKEN_ISSUER, ["HS256"]))
     for key, issuer, algorithms in attempts:
         try:
             claims = jwt.decode(
@@ -128,9 +106,6 @@ def verify_request_token(request: Request) -> dict[str, Any]:
     if scheme.lower() != "bearer" or not token.strip():
         raise _unauthorized("invalid_token", "Use a Bearer access token.")
     config = request.app.state.staff_auth
-    if getattr(request.app.state, "app_env", "production") != "development" and config.dev_token_secret:
-        # Defense in depth: even a misconfigured production app never accepts the development signing secret.
-        config = replace(config, dev_token_secret=None)
     return verify_staff_token(token.strip(), config)
 
 
@@ -199,6 +174,16 @@ def authenticate_staff(request: Request) -> Staff:
         return user
     authorization = request.headers.get("authorization")
     if authorization:
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() == "bearer" and is_demo_access_token(token.strip()):
+            demo_auth: DemoStaffAuth | None = getattr(request.app.state, "demo_staff_auth", None)
+            subject = demo_auth.access_subject(token.strip()) if demo_auth is not None else None
+            if subject is None:
+                raise _unauthorized("invalid_token", "The access token is missing, expired, or invalid.")
+            user = resolve_staff({"sub": subject}, request.app.state.identity_repository,
+                                 getattr(request.app.state, "app_env", "production"))
+            request.state._staff_user = user
+            return user
         claims = verify_request_token(request)
         user = resolve_staff(claims, request.app.state.identity_repository,
                              getattr(request.app.state, "app_env", "production"))

@@ -25,7 +25,6 @@ import re
 import secrets
 import time
 from contextlib import asynccontextmanager
-from dataclasses import replace
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -34,6 +33,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api import audit as legacy_audit
+from app.api.auth import build_auth_router
 from app.api import challenges as legacy_challenges
 from app.api import committees as legacy_committees
 from app.api import credentials as legacy_credentials
@@ -47,6 +47,7 @@ from app.chain.config import ChainSettings
 from app.chain.routes import build_router
 from app.chain.services import start_anchorer
 from app.core.config import get_settings
+from app.core.demo_staff_auth import DemoStaffAuth
 from app.core.staff_auth import StaffAuthConfig
 from app.core.supabase_repo import PersistenceError
 from app.repositories.identity import (EnrollmentGrantRecord, InMemoryIdentityRepository, InvitationRejected,
@@ -176,19 +177,26 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
         raise RuntimeError("CHAIN_MODE cannot be offline in production environment (APP_ENV=production)")
 
     demo_mode = (not is_prod) and env.get("DEMO_MODE", "true").lower() in ("true", "1", "yes")
+    demo_staff_auth_enabled = env.get("DEMO_STAFF_AUTH_ENABLED", "false").lower() in ("true", "1", "yes")
+    if demo_staff_auth_enabled and (app_env != "development" or mode != "offline"):
+        raise RuntimeError("DEMO_STAFF_AUTH_ENABLED requires APP_ENV=development and CHAIN_MODE=offline")
+    demo_staff_email = (env.get("DEMO_STAFF_EMAIL") or "").strip().lower()
+    demo_staff_password = env.get("DEMO_STAFF_PASSWORD") or ""
+    if demo_staff_auth_enabled and (
+        not demo_staff_email or "@" not in demo_staff_email or len(demo_staff_password) < 16
+    ):
+        raise RuntimeError("Demo staff auth requires DEMO_STAFF_EMAIL and a DEMO_STAFF_PASSWORD of at least 16 characters")
     key_bytes = _decode_key(env.get("ENCRYPTION_KEY", ""))
     if mode == "live" and key_bytes is None:
         raise RuntimeError("Live proof tickets require ENCRYPTION_KEY (32 bytes)")
 
     supabase_url = (env.get("SUPABASE_URL") or "").strip()
     supabase_key = (env.get("SUPABASE_SECRET_KEY") or "").strip()
-    supabase_configured = supabase_client is not None or bool(
-        supabase_url and supabase_key and supabase_key != "replace_me")
+    supabase_configured = not demo_staff_auth_enabled and (
+        supabase_client is not None or bool(supabase_url and supabase_key and supabase_key != "replace_me")
+    )
 
     auth_config = StaffAuthConfig.from_env(env)
-    if app_env == "development":
-        # Random per-process secret: never configurable from the environment and never set in production.
-        auth_config = replace(auth_config, dev_token_secret=secrets.token_urlsafe(32))
 
     if is_prod:
         # Fail closed: required production configuration must be present. Never fall back to memory.
@@ -201,8 +209,8 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
                                "(set SUPABASE_URL for JWKS or SUPABASE_JWT_SECRET for legacy HS256)")
 
     settings = ChainSettings.from_env({**_OFFLINE_DEFAULTS, **env} if mode == "offline" else env)
-    state_path = env.get("STUB_STATE_PATH")
-    if not state_path and not is_prod and key_bytes:
+    state_path = None if demo_staff_auth_enabled else env.get("STUB_STATE_PATH")
+    if not demo_staff_auth_enabled and not state_path and not is_prod and key_bytes:
         state_path = str(Path(__file__).resolve().parents[1] / ".stub_state.json")
 
     supabase_down: str | None = None
@@ -242,6 +250,15 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
         else:
             identity_repo = InMemoryIdentityRepository()
             _seed_identity_repository(identity_repo)
+    if demo_staff_auth_enabled:
+        identity_repo.save_staff(StaffRecord(
+            staff_id="local-demo-hr-admin",
+            subject="local-demo-hr-admin",
+            name="Local Demo HR Admin",
+            role="administrator",
+            title="Demo HR Administrator",
+            department="Local Demo",
+        ))
     if app_env == "development":
         _seed_dev_enrollment_codes(identity_repo, env)
 
@@ -380,7 +397,13 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
     app.state.supabase = store_repo
     app.state.repository = workflow_repo
     app.state.identity_repository = identity_repo
+    app.state.demo_staff_auth = (
+        DemoStaffAuth(demo_staff_email, demo_staff_password, "local-demo-hr-admin")
+        if demo_staff_auth_enabled else None
+    )
     app.state.staff_auth = auth_config
+    app.state.supabase_auth_url = supabase_url.rstrip("/")
+    app.state.supabase_publishable_key = (env.get("SUPABASE_PUBLISHABLE_KEY") or "").strip()
     app.state.app_env = app_env
     app.state.test_report_marker = test_marker
     app.state.chain_mode = mode
@@ -408,7 +431,7 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
     app.state.stub_staff_auth_permitted = mode == "offline" and not is_prod and env.get(
         "ALLOW_STUB_STAFF_AUTH", "true").lower() in ("true", "1", "yes")
     app.state.demo_permitted = (not is_prod) and demo_mode and mode == "offline"
-    app.state.admin_key = (env.get("STUB_ADMIN_KEY", "adm") if app_env == "development" else "")
+    app.state.admin_key = ((env.get("STUB_ADMIN_KEY") or "").strip() if app_env == "development" else "")
     app.state.staff_invite_ttl_seconds = float(env.get("STAFF_INVITE_TTL_SECONDS", "86400"))
     app.state.enroll_invite_ttl_seconds = float(env.get("ENROLL_INVITE_TTL_SECONDS", "86400"))
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
@@ -447,6 +470,7 @@ def create_app(env: dict[str, str] | None = None, supabase_client=None,
         }
 
     app.include_router(build_router(enroll_guard=enroll_guard, case_guard=case_guard))
+    app.include_router(build_auth_router())
     app.include_router(build_api_router())
     app.include_router(build_hr_router())
     if app_env == "development" and mode == "offline" and app.state.admin_key:

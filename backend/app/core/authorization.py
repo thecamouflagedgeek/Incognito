@@ -21,6 +21,62 @@ INVESTIGATOR_OR_ADMIN = frozenset({"assigned_investigator", "administrator"})
 INDEPENDENT_REVIEWERS = frozenset({"independent_reviewer", "administrator"})
 EXPORT_ROLES = frozenset({"assigned_investigator", "hr_reviewer", "independent_reviewer", "administrator"})
 
+POLICY_ROLES = {
+    "hr.me": ALL_STAFF,
+    "hr.cases.list": ALL_STAFF,
+    "hr.cases.read": ALL_STAFF,
+    "hr.cases.assign_committee": HR_ADMIN,
+    "hr.cases.messages.read": ALL_STAFF,
+    "hr.cases.messages.send": INVESTIGATION_TEAM,
+    "hr.challenges.list": ALL_STAFF,
+    "hr.challenges.read": ALL_STAFF,
+    "hr.challenges.decide": INDEPENDENT_REVIEWERS,
+    "hr.witnesses.list": ALL_STAFF,
+    "hr.witnesses.summary": ALL_STAFF,
+    "hr.witnesses.invite": INVESTIGATOR_OR_ADMIN,
+    "hr.audit.read": ALL_STAFF,
+    "hr.evidence.read": ALL_STAFF,
+    "hr.evidence.vault.read": ALL_STAFF,
+    "hr.evidence.verify": ALL_STAFF,
+    "hr.cases.integrity": ALL_STAFF,
+    "hr.cases.verification_bundle": ALL_STAFF,
+    "hr.cases.checkpoint.create": SUPERVISORY,
+    "hr.cases.checkpoints.list": ALL_STAFF,
+    "hr.cases.related": ALL_STAFF,
+    "hr.patterns.read": ALL_STAFF,
+    "hr.cases.resolve": INVESTIGATION_TEAM,
+    "hr.insights.read": SUPERVISORY,
+    "hr.cases.export": EXPORT_ROLES,
+    "hr.committee_pool.read": ALL_STAFF,
+    "hr.staff.invite": HR_ADMIN,
+    "hr.enrollment.invite": HR_ADMIN,
+}
+
+ROLE_DASHBOARD = {
+    "hr_reviewer": "dashboard",
+    "administrator": "dashboard",
+    "assigned_investigator": "inbox",
+    "independent_reviewer": "committee",
+    "committee_member": "committee",
+}
+
+ROLE_DASHBOARD_PAGES = {
+    "hr_reviewer": ("dashboard", "reports", "report_details", "committee", "witness", "inbox", "repeat_allegations"),
+    "administrator": ("dashboard", "reports", "report_details", "committee", "witness", "inbox", "repeat_allegations"),
+    "assigned_investigator": ("dashboard", "reports", "report_details", "witness", "inbox"),
+    "independent_reviewer": ("dashboard", "reports", "report_details", "committee", "repeat_allegations"),
+    "committee_member": ("dashboard", "reports", "report_details", "committee"),
+}
+
+
+def staff_capabilities(role: str) -> dict:
+    """Return UI capabilities from the same server-owned staff role used by route policies."""
+    return {
+        "permissions": sorted(name for name, roles in POLICY_ROLES.items() if role in roles),
+        "dashboard": ROLE_DASHBOARD.get(role, "dashboard"),
+        "allowed_pages": list(ROLE_DASHBOARD_PAGES.get(role, ())),
+    }
+
 
 @dataclass(frozen=True)
 class Policy:

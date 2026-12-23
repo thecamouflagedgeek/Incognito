@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from app.chain.signals import challenge_scope_text
 from app.core import staff_auth
 from app.core.authorization import hr_guard
-from app.core.staff_auth import StaffAuthConfig, authenticate_staff, create_dev_token, verify_staff_token
+from app.core.staff_auth import StaffAuthConfig, authenticate_staff, verify_staff_token
 from app.core.supabase_identity import SupabaseIdentityRepository
 from app.repositories.identity import InMemoryIdentityRepository, StaffRecord
 from app.stub.main import create_app
@@ -72,11 +72,29 @@ def file_challenge(client, case_id, token, member="usr_marcus"):
 def test_valid_bearer_jwt_authenticates_staff(client):
     me = client.get("/hr/me", headers=bearer("usr_sarah", "hr_reviewer"))
     assert me.status_code == 200
-    assert me.json() == {"id": "usr_sarah", "name": "Sarah Jenkins", "role": "hr_reviewer",
-                         "title": "Senior HR Operations & Compliance Lead"}
+    assert {key: me.json()[key] for key in ("id", "name", "role", "title")} == {
+        "id": "usr_sarah", "name": "Sarah Jenkins", "role": "hr_reviewer",
+        "title": "Senior HR Operations & Compliance Lead"}
+    assert "hr.cases.assign_committee" in me.json()["permissions"]
+    assert me.json()["dashboard"] == "dashboard"
+    assert "committee" in me.json()["allowed_pages"]
     # Stand-in headers are development-only, so they are rejected when APP_ENV=test.
     assert client.get("/hr/me", headers={"X-Stub-Admin": "adm", "X-Staff-Id": "usr_sarah"}).status_code == 401
     assert client.get("/hr/me").status_code == 401
+
+
+def test_dashboard_and_permissions_follow_the_provisioned_staff_role(client):
+    investigator = client.get("/hr/me", headers=bearer("usr_elena", "administrator")).json()
+    assert investigator["role"] == "assigned_investigator"
+    assert investigator["dashboard"] == "inbox"
+    assert "hr.witnesses.invite" in investigator["permissions"]
+    assert "hr.challenges.decide" not in investigator["permissions"]
+
+    ombudsperson = client.get("/hr/me", headers=bearer("usr_aris", "administrator")).json()
+    assert ombudsperson["role"] == "independent_reviewer"
+    assert ombudsperson["dashboard"] == "committee"
+    assert "hr.challenges.decide" in ombudsperson["permissions"]
+    assert "hr.witnesses.invite" not in ombudsperson["permissions"]
 
 
 def test_missing_expired_forged_and_wrong_issuer_tokens_rejected(client):
@@ -320,28 +338,13 @@ def test_production_wires_supabase_identity_repository():
     assert isinstance(prod.state.identity_repository, SupabaseIdentityRepository)
 
 
-def test_dev_token_minting_is_development_only():
+def test_staff_token_bootstrap_is_not_exposed():
     with TestClient(create_app({**BASE_ENV, "APP_ENV": "development"})) as dev:
-        # No token and forged tokens still get 401.
         assert dev.get("/hr/cases").status_code == 401
         assert dev.get("/hr/me", headers={"Authorization": "Bearer not-a-token"}).status_code == 401
-        forged = make_token("usr_sarah", "hr_reviewer", secret="wrong-secret-that-is-long-enough-32b")
-        assert dev.get("/hr/me", headers={"Authorization": f"Bearer {forged}"}).status_code == 401
-
-        minted = dev.post("/_stub/dev-token", json={"staff_id": "usr_sarah"})
-        assert minted.status_code == 200, minted.text
-        body = minted.json()
-        assert body["token_type"] == "bearer" and 0 < body["expires_in"] <= 300
-        dev_token = body["access_token"]
-        me = dev.get("/hr/me", headers={"Authorization": f"Bearer {dev_token}"})
-        assert me.status_code == 200 and me.json()["id"] == "usr_sarah"
-        assert dev.get("/hr/cases", headers={"Authorization": f"Bearer {dev_token}"}).status_code == 200
-        assert dev.post("/_stub/dev-token", json={"staff_id": "usr_missing"}).status_code == 404
-        # Existing /_stub routes keep requiring the stub admin key; dev-token is the only bearer bootstrap.
+        assert "/_stub/dev-token" not in dev.app.openapi()["paths"]
         assert dev.get("/_stub/cases").status_code == 403
         assert dev.get("/_stub/cases", headers={"X-Stub-Admin": "adm"}).status_code == 200
-        dev_secret = dev.app.state.staff_auth.dev_token_secret
-        assert dev_secret
 
     prod_env = {
         "APP_ENV": "production", "CHAIN_MODE": "live",
@@ -359,25 +362,22 @@ def test_dev_token_minting_is_development_only():
     paths = set(prod.openapi()["paths"])
     assert "/_stub/dev-token" not in paths and "/_stub/cases" not in paths
     prod_client = TestClient(prod)
-    assert prod_client.post("/_stub/dev-token", json={"staff_id": "usr_sarah"}).status_code == 404
-    assert prod_client.get("/hr/me", headers={"Authorization": f"Bearer {dev_token}"}).status_code == 401
     assert prod_client.get("/hr/me").status_code == 401
     # Production requires a Supabase Auth UUID subject.
     assert prod_client.get("/hr/me", headers=bearer("usr_sarah", "hr_reviewer")).status_code == 401
     assert prod_client.get("/hr/me", headers=bearer(STAFF_SUB, "hr_reviewer")).status_code == 200
 
 
-def test_production_rejects_dev_signing_secret_even_if_config_contains_it():
+def test_staff_auth_rejects_untrusted_hs256_token_for_jwks_config():
     mini = FastAPI()
     mini.state.app_env = "production"
     mini.state.admin_key = "adm"
     repo = InMemoryIdentityRepository()
     repo.save_staff(StaffRecord("usr_sarah", STAFF_SUB, "Sarah Jenkins", "hr_reviewer", "HR Lead"))
     mini.state.identity_repository = repo
-    dev_secret = "development-only-secret-that-must-never-work-in-production"
     mini.state.staff_auth = StaffAuthConfig(jwt_secret=None, jwks_url="https://auth.test.local/jwks.json",
-                                            issuer=ISSUER, audience=AUDIENCE, dev_token_secret=dev_secret)
-    token, _ = create_dev_token(STAFF_SUB, "hr_reviewer", mini.state.staff_auth)
+                                            issuer=ISSUER, audience=AUDIENCE)
+    token = make_token(STAFF_SUB, "hr_reviewer", secret="not-a-trusted-secret-not-for-signing-32")
 
     @mini.get("/who")
     def who(request: Request):

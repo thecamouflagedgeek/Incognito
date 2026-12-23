@@ -12,6 +12,7 @@ interface DashboardLayoutProps {
 
 export function DashboardLayout({ currentPage, onNavigate, pendingChallengesCount = 0, children }: DashboardLayoutProps) {
   const backendStatus = useBackendStatus();
+  const caseStudio = currentPage === 'report_details';
 
   return (
     <div className="min-h-screen bg-canvas text-ink">
@@ -26,8 +27,15 @@ export function DashboardLayout({ currentPage, onNavigate, pendingChallengesCoun
         onNavigate={onNavigate}
         pendingChallengesCount={pendingChallengesCount}
         backendStatus={backendStatus}
+        caseStudio={caseStudio}
       />
-      <main id="main" key={currentPage} className="mx-auto max-w-[1440px] animate-enter px-4 pb-12 pt-3 sm:px-6">
+      <main
+        id="main"
+        key={currentPage}
+        className={caseStudio
+          ? 'max-w-none animate-enter px-4 pb-12 pt-5 sm:px-6 lg:ml-60 lg:px-8'
+          : 'mx-auto max-w-[1440px] animate-enter px-4 pb-12 pt-3 sm:px-6'}
+      >
         {children}
       </main>
     </div>

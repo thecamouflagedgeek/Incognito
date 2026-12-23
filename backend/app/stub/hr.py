@@ -27,7 +27,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.chain.hashing import content_sha256
 from app.core.authorization import (ALL_STAFF, EXPORT_ROLES, HR_ADMIN, INDEPENDENT_REVIEWERS, INVESTIGATION_TEAM,
-                                    INVESTIGATOR_OR_ADMIN, SUPERVISORY, audit_denial, hr_guard, policy)
+                                    INVESTIGATOR_OR_ADMIN, SUPERVISORY, audit_denial, hr_guard, policy,
+                                    staff_capabilities)
 from app.core.staff_auth import Staff, authenticate_onboarding_subject, authenticate_staff
 from app.repositories.identity import (EnrollmentGrantRecord, InvitationRejected, StaffInvitationRecord,
                                        is_uuid_subject, normalize_email, normalize_subject)
@@ -316,7 +317,7 @@ def build_hr_router() -> APIRouter:
     @r.get("/me")
     @policy("hr.me", roles=ALL_STAFF)
     def me(user: Staff = Depends(staff)):
-        return user
+        return {**user.model_dump(), **staff_capabilities(user.role)}
 
     @r.get("/cases")
     @policy("hr.cases.list", roles=ALL_STAFF)

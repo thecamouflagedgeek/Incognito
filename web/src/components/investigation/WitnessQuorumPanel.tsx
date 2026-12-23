@@ -4,6 +4,7 @@ import { CheckCircle2, Clock, Copy, Check, Lock, RefreshCw, Send, UserRound, Use
 import { WitnessInvitation, WitnessQuorumSummary } from '../../types/witness';
 import { ApiService } from '../../services/api';
 import { useAuth } from '../../hooks/useAuth';
+import { hasPermission } from '../../lib/people';
 import { Section } from '../ui/Section';
 import { Notice } from '../ui/Notice';
 import { EmptyState } from '../ui/EmptyState';
@@ -13,6 +14,7 @@ import { ShareIncidentDetailsCard } from './ShareIncidentDetailsCard';
 
 interface WitnessQuorumPanelProps {
   complaintId: string;
+  includeShareIncidentDetails?: boolean;
 }
 
 const STATUS: Record<WitnessInvitation['status'], { label: string; cls: string; icon: React.ReactNode }> = {
@@ -21,7 +23,7 @@ const STATUS: Record<WitnessInvitation['status'], { label: string; cls: string; 
   pending: { label: 'Awaiting reply', cls: 'bg-[#fff7ed] text-[#ea580c] ring-1 ring-[#fdba74]', icon: <Clock className="h-3.5 w-3.5" /> }
 };
 
-export function WitnessQuorumPanel({ complaintId }: WitnessQuorumPanelProps) {
+export function WitnessQuorumPanel({ complaintId, includeShareIncidentDetails = true }: WitnessQuorumPanelProps) {
   const { currentUser } = useAuth();
   const [invitations, setInvitations] = useState<WitnessInvitation[] | null>(null);
   const [summary, setSummary] = useState<WitnessQuorumSummary | null>(null);
@@ -32,7 +34,7 @@ export function WitnessQuorumPanel({ complaintId }: WitnessQuorumPanelProps) {
   const [issuedCode, setIssuedCode] = useState<{ alias: string; code: string } | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const isAssignedInvestigator = currentUser.role === 'assigned_investigator' || currentUser.role === 'administrator';
+  const isAssignedInvestigator = hasPermission(currentUser, 'hr.witnesses.invite');
 
   const loadData = async (isCurrent = () => true) => {
     setError(null);
@@ -226,8 +228,7 @@ export function WitnessQuorumPanel({ complaintId }: WitnessQuorumPanelProps) {
       </div>
     </Section>
 
-    {/* Share Incident Details card */}
-    <ShareIncidentDetailsCard complaintId={complaintId} onSubmitted={loadData} />
+    {includeShareIncidentDetails && <ShareIncidentDetailsCard complaintId={complaintId} onSubmitted={loadData} />}
     </div>
   );
 }

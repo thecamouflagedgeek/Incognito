@@ -14,7 +14,6 @@ from app.chain.routes import complaint_scope_texts
 from app.chain.semaphore import ProofIn
 from app.chain.signals import challenge_scope_text
 from app.chain.zk_service import ProofRejected
-from app.core.staff_auth import create_dev_token
 from app.core.supabase_repo import EVIDENCE_MAX_PLAINTEXT, STORAGE_MIME_TYPES, PersistenceError
 from app.stub import evidence_check, intelligence, persist
 from app.vault.envelope import KEY_WRAP_SCHEME
@@ -504,14 +503,9 @@ class InviteIn(BaseModel):
     context: str = Field(min_length=1, max_length=2000)
 
 
-class DevTokenIn(BaseModel):
-    staff_id: str = Field(min_length=1, max_length=64)
-
-
 def build_admin_router() -> APIRouter:
     """Stand-ins for the HR dashboard (M2/M3) so the reporter journey can be demoed end to end.
-    Mounted only when STUB_ADMIN_KEY is set (development only). Every call except dev-token needs
-    X-Stub-Admin: <key>."""
+    Mounted only when STUB_ADMIN_KEY is set (development only); every call needs X-Stub-Admin: <key>."""
 
     def admin(request: Request, x_stub_admin: str | None = Header(default=None)):
         key = request.app.state.admin_key
@@ -526,21 +520,6 @@ def build_admin_router() -> APIRouter:
         if case is None:
             raise HTTPException(404, {"reason": "case_not_found"})
         return case
-
-    @r.post("/dev-token")
-    def dev_token(request: Request, body: DevTokenIn):
-        """Development-only stand-in for Supabase Auth: mint a short-lived bearer token for a seeded staff record.
-        The route is only mounted in APP_ENV=development and the signing secret only exists there."""
-        if getattr(request.app.state, "app_env", "production") != "development":
-            raise HTTPException(404, {"reason": "not_found"})
-        record = request.app.state.identity_repository.get_staff(body.staff_id)
-        if record is None:
-            raise HTTPException(404, {"reason": "unknown_staff", "message": "Unknown staff identity."})
-        try:
-            token, expires_in = create_dev_token(record.subject, record.role, request.app.state.staff_auth)
-        except RuntimeError:
-            raise HTTPException(404, {"reason": "not_found"}) from None
-        return {"access_token": token, "token_type": "bearer", "expires_in": expires_in}
 
     @r.get("/cases", dependencies=admin_only)
     def cases(request: Request):

@@ -3,6 +3,7 @@ import { Bell, Menu, X } from 'lucide-react';
 import { NAV_ITEMS, NavPage, PAGE_TITLE, activeNavId } from './nav';
 import { PersonaMenu } from './PersonaMenu';
 import { BackendStatus } from '../../hooks/useBackendStatus';
+import { useAuth } from '../../hooks/useAuth';
 
 interface TopBarProps {
   currentPage: NavPage;
@@ -10,9 +11,10 @@ interface TopBarProps {
   pendingChallengesCount: number;
   backendStatus?: BackendStatus;
   onOpenApiDebugger?: () => void;
+  caseStudio?: boolean;
 }
 
-function Wordmark() {
+function Wordmark({ light = false }: { light?: boolean }) {
   return (
     <span className="flex items-center gap-2.5">
       <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-600 text-white shadow-[0_4px_10px_-4px_rgb(79_51_184/0.7)]">
@@ -21,12 +23,16 @@ function Wordmark() {
           <path d="M8.5 12.5h7" />
         </svg>
       </span>
-      <span className="hidden text-[0.95rem] font-extrabold tracking-[0.08em] text-ink sm:inline">INCOGNITO</span>
+      <span className={`hidden text-[0.95rem] font-extrabold tracking-[0.08em] sm:inline ${light ? 'text-white' : 'text-ink'}`}>
+        INCOGNITO
+      </span>
     </span>
   );
 }
 
-export function TopBar({ currentPage, onNavigate, pendingChallengesCount }: TopBarProps) {
+export function TopBar({ currentPage, onNavigate, pendingChallengesCount, caseStudio = false }: TopBarProps) {
+  const { currentUser } = useAuth();
+  const permittedNavItems = NAV_ITEMS.filter((item) => currentUser.allowed_pages?.includes(item.id));
   const active = activeNavId(currentPage);
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -57,7 +63,46 @@ export function TopBar({ currentPage, onNavigate, pendingChallengesCount }: TopB
   };
 
   return (
-    <header className="sticky top-0 z-40 bg-canvas/85 backdrop-blur-md">
+    <>
+      {caseStudio && (
+        <aside className="fixed inset-y-0 left-0 z-40 hidden w-60 flex-col bg-[#504398] px-4 py-5 text-white lg:flex">
+          <button
+            onClick={() => go('dashboard')}
+            className="mb-9 rounded-xl px-2 py-1 text-left"
+            aria-label="INCOGNITO overview"
+          >
+            <Wordmark light />
+          </button>
+          <p className="px-2 text-[0.65rem] font-semibold tracking-[0.16em] text-white/65">WORKSPACE</p>
+          <nav aria-label="Case Studio navigation" className="mt-3 space-y-1">
+            {permittedNavItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = item.id === active;
+              const badge = item.id === 'committee' && pendingChallengesCount > 0 ? pendingChallengesCount : null;
+              return (
+                <button
+                  key={item.id}
+                  data-nav={item.id}
+                  onClick={() => go(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  title={item.label}
+                  className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[0.8125rem] font-semibold transition-colors duration-200 ${
+                    isActive ? 'bg-[#7767bd] text-white shadow-sm' : 'text-white/80 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-[17px] w-[17px] shrink-0" />
+                  <span className="flex-1">{item.label}</span>
+                  {badge !== null && <span className="chip bg-attn-500 text-white">{badge}</span>}
+                </button>
+              );
+            })}
+          </nav>
+          <div className="mt-auto border-t border-white/15 pt-4">
+            <PersonaMenu variant="sidebar" />
+          </div>
+        </aside>
+      )}
+      <header className={`sticky top-0 z-40 bg-canvas/85 backdrop-blur-md ${caseStudio ? 'lg:hidden' : ''}`}>
       <div className="mx-auto flex h-[4.5rem] max-w-[1440px] items-center gap-3 px-4 sm:px-6">
         <button
           className="icon-btn xl:hidden"
@@ -88,7 +133,7 @@ export function TopBar({ currentPage, onNavigate, pendingChallengesCount }: TopB
                 style={{ left: 0, width: pill.w, transform: `translateX(${pill.x}px)` }}
               />
             )}
-            {NAV_ITEMS.map((item) => {
+            {permittedNavItems.map((item) => {
               const isActive = item.id === active;
               const badge = item.id === 'committee' && pendingChallengesCount > 0 ? pendingChallengesCount : null;
               return (
@@ -120,21 +165,21 @@ export function TopBar({ currentPage, onNavigate, pendingChallengesCount }: TopB
         </nav>
 
         <div className="ml-auto flex items-center gap-2 xl:ml-0">
-          <button
-            className="icon-btn relative"
-            onClick={() => go('committee')}
-            aria-label={
-              pendingChallengesCount > 0
+          {currentUser.allowed_pages?.includes('committee') && (
+            <button
+              className="icon-btn relative"
+              onClick={() => go('committee')}
+              aria-label={pendingChallengesCount > 0
                 ? `${pendingChallengesCount} committee challenge${pendingChallengesCount > 1 ? 's' : ''} awaiting independent review`
-                : 'No committee challenges awaiting review'
-            }
-            title="Committee challenges awaiting review"
-          >
-            <Bell className="h-[18px] w-[18px]" />
-            {pendingChallengesCount > 0 && (
-              <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-attn-500 ring-2 ring-surface" />
-            )}
-          </button>
+                : 'No committee challenges awaiting review'}
+              title="Committee challenges awaiting review"
+            >
+              <Bell className="h-[18px] w-[18px]" />
+              {pendingChallengesCount > 0 && (
+                <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-attn-500 ring-2 ring-surface" />
+              )}
+            </button>
+          )}
           <span className="hidden 2xl:inline text-xs text-muted">Updates automatically</span>
           <PersonaMenu />
         </div>
@@ -149,7 +194,7 @@ export function TopBar({ currentPage, onNavigate, pendingChallengesCount }: TopB
             aria-label="Primary"
             className="absolute inset-x-3 top-[4.25rem] z-40 animate-pop rounded-2xl border border-line bg-surface p-2 shadow-[var(--shadow-pop)] sm:left-6 sm:right-auto sm:w-80 xl:hidden"
           >
-            {NAV_ITEMS.map((item) => {
+            {permittedNavItems.map((item) => {
               const Icon = item.icon;
               const isActive = item.id === active;
               const badge = item.id === 'committee' && pendingChallengesCount > 0 ? pendingChallengesCount : null;
@@ -173,6 +218,7 @@ export function TopBar({ currentPage, onNavigate, pendingChallengesCount }: TopB
           </nav>
         </>
       )}
-    </header>
+      </header>
+    </>
   );
 }

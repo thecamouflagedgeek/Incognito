@@ -1,10 +1,11 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useAutoRefresh } from './hooks/useAutoRefresh';
-import { AuthProvider, useAuth } from './hooks/useAuth';
+import { AuthProvider, useAuth, useAuthState } from './hooks/useAuth';
 import { DashboardLayout } from './components/layout/DashboardLayout';
 import { NavPage, pageFromHash, hashFor } from './components/layout/nav';
 import { ApiService } from './services/api';
 import { Complaint } from './types/complaint';
+import { StaffSignIn } from './pages/StaffSignIn';
 
 // Active Pages
 import { Dashboard } from './pages/Dashboard';
@@ -19,8 +20,12 @@ function AppContent() {
   const { currentUser } = useAuth();
   // The hash carries the page (and case id) so a refresh or shared link reopens the same view.
   const initial = pageFromHash(window.location.hash);
-  const [currentPage, setCurrentPage] = useState<NavPage>(initial.page);
-  const [selectedCaseId, setSelectedCaseId] = useState<string>(initial.caseId ?? '');
+  const allowedPages = useMemo(() => currentUser.allowed_pages ?? [], [currentUser.allowed_pages]);
+  const initialPage = allowedPages.includes(initial.page) ? initial.page : (currentUser.dashboard as NavPage);
+  const [currentPage, setCurrentPage] = useState<NavPage>(initialPage);
+  const [selectedCaseId, setSelectedCaseId] = useState<string>(
+    initialPage === initial.page ? initial.caseId ?? '' : ''
+  );
 
   const firstSync = useRef(true);
   useEffect(() => {
@@ -30,17 +35,18 @@ function AppContent() {
       window.history[firstSync.current ? 'replaceState' : 'pushState'](null, '', target);
     }
     firstSync.current = false;
-  }, [currentPage, selectedCaseId]);
+  }, [currentPage, selectedCaseId, allowedPages, currentUser.dashboard]);
 
   useEffect(() => {
     const onPop = () => {
       const next = pageFromHash(window.location.hash);
-      setCurrentPage(next.page);
-      if (next.caseId) setSelectedCaseId(next.caseId);
+      const permitted = allowedPages.includes(next.page);
+      setCurrentPage(permitted ? next.page : currentUser.dashboard as NavPage);
+      setSelectedCaseId(permitted ? next.caseId ?? '' : '');
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
-  }, []);
+  }, [allowedPages, currentUser.dashboard]);
 
   // Start on the newest case this user can access (live ids replace the mock's INC-892).
   useAutoRefresh(async (isCurrent) => {
@@ -57,6 +63,11 @@ function AppContent() {
   }, [currentUser.id, currentPage]);
 
   const handleNavigate = (page: NavPage, caseId?: string) => {
+    if (!allowedPages.includes(page)) {
+      setCurrentPage(currentUser.dashboard as NavPage);
+      setSelectedCaseId('');
+      return;
+    }
     if (caseId) setSelectedCaseId(caseId);
     setCurrentPage(page);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -107,10 +118,19 @@ function AppContent() {
   );
 }
 
+function AuthenticatedApp() {
+  const { currentUser, status } = useAuthState();
+  if (status === 'loading') {
+    return <main className="flex min-h-screen items-center justify-center bg-canvas text-sm text-muted" role="status">Checking staff session…</main>;
+  }
+  if (!currentUser) return <StaffSignIn />;
+  return <AppContent />;
+}
+
 export default function App() {
   return (
     <AuthProvider>
-      <AppContent />
+      <AuthenticatedApp />
     </AuthProvider>
   );
 }

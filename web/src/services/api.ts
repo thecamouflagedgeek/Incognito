@@ -4,7 +4,7 @@ import { CommitteeChallenge, CommitteeMemberRecord, CommitteePoolId } from '../t
 import { WitnessInvitation, WitnessQuorumSummary } from '../types/witness';
 import { AuditEvent } from '../types/audit';
 import { VaultEnvelope, VaultPayload, base64ToBytes, decryptVaultEvidence } from './vaultCrypto';
-import { User, DEMO_USERS } from '../types/auth';
+import { User } from '../types/auth';
 import {
   CaseResolution,
   PatternReport,
@@ -33,6 +33,13 @@ export interface ApiResponse<T> {
   error?: string;
   source: 'real_backend' | 'stateful_mock';
   timestamp: string;
+}
+
+export interface AuthSession {
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+  token_type: 'bearer';
 }
 
 // In-memory state for mock mode so all user actions stay reactive and demonstrable
@@ -74,16 +81,17 @@ export async function checkBackendHealth(baseUrl: string): Promise<boolean> {
 }
 
 export class ApiService {
-  private static user: User = DEMO_USERS[0]; // Default Sarah Jenkins
+  private static user: User | null = null;
   private static apiBaseUrl: string = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
   // Only an explicitly selected development demo uses mock data. Live requests fail closed.
   private static forceMock: boolean = import.meta.env.DEV && import.meta.env.VITE_FORCE_MOCK === 'true';
   // Opt-in mock fallback is retained for existing deployments; disabled by default.
   private static mockFallback: boolean = import.meta.env.VITE_USE_MOCK_FALLBACK === 'true';
   // All staff requests use verified bearer JWTs, including vault retrieval; never send client identity headers.
-  private static accessToken: string = import.meta.env.VITE_STAFF_TOKEN || '';
-  private static devAutoLogin: boolean = import.meta.env.DEV && import.meta.env.VITE_DEV_AUTO_LOGIN === 'true';
-  private static devTokenRefresh: Promise<void> | null = null;
+  private static accessToken = '';
+  private static refreshToken = '';
+  private static accessTokenExpiresAt = 0;
+  private static authRefresh: Promise<boolean> | null = null;
   // Investigator X25519 vault decryption keys: session memory only, per staff id. Never persisted or logged.
   private static vaultPrivateKeys: Map<string, string> = new Map();
   // Decrypted evidence Blob URLs created by this session; always revoked on close/switch/reset.
@@ -119,6 +127,129 @@ export class ApiService {
     this.clearVaultSecrets();
   }
 
+  private static saveSession(session: AuthSession): void {
+    try {
+      window.sessionStorage.setItem('incognito_staff_refresh_token', session.refresh_token);
+    } catch {
+      throw new Error('This browser cannot securely retain the sign-in session. Enable session storage and try again.');
+    }
+    this.accessToken = session.access_token;
+    this.refreshToken = session.refresh_token;
+    this.accessTokenExpiresAt = Date.now() + session.expires_in * 1000;
+  }
+
+  public static clearAuthSession(): void {
+    this.clearVaultSecrets();
+    this.accessToken = '';
+    this.refreshToken = '';
+    this.accessTokenExpiresAt = 0;
+    this.user = null;
+    try {
+      window.sessionStorage.removeItem('incognito_staff_refresh_token');
+    } catch {
+      // The in-memory session is still cleared when browser storage is unavailable.
+    }
+  }
+
+  public static async signIn(email: string, password: string): Promise<ApiResponse<AuthSession>> {
+    return this.requestSession('/auth/sign-in', { email, password });
+  }
+
+  public static async getStaffProfile(): Promise<ApiResponse<User>> {
+    const response = await this.live<User>('/me');
+    return response ?? {
+      success: false,
+      status: 503,
+      error: 'Staff authentication requires the live backend.',
+      source: 'real_backend',
+      timestamp: new Date().toISOString()
+    };
+  }
+
+  public static async restoreSession(): Promise<boolean> {
+    let token = '';
+    try {
+      token = window.sessionStorage.getItem('incognito_staff_refresh_token') || '';
+    } catch {
+      return false;
+    }
+    if (!token) return false;
+    this.refreshToken = token;
+    return this.refreshAuthSession();
+  }
+
+  private static async requestSession(path: string, payload: unknown): Promise<ApiResponse<AuthSession>> {
+    const timestamp = new Date().toISOString();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch(`${this.apiBaseUrl}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) {
+        const detail = body?.detail;
+        const error = typeof detail === 'string' ? detail : detail?.message || detail?.reason || `HTTP ${response.status}`;
+        return { success: false, status: response.status, error, source: 'real_backend', timestamp };
+      }
+      if (!body || typeof body.access_token !== 'string' || typeof body.refresh_token !== 'string'
+        || !body.access_token || !body.refresh_token || typeof body.expires_in !== 'number'
+        || !Number.isFinite(body.expires_in) || body.expires_in <= 0 || body.token_type !== 'bearer') {
+        return { success: false, status: 502, error: 'The authentication service returned an invalid session.', source: 'real_backend', timestamp };
+      }
+      const session: AuthSession = body;
+      this.saveSession(session);
+      return { success: true, status: response.status, data: session, source: 'real_backend', timestamp };
+    } catch (error: unknown) {
+      const message = error instanceof Error && error.message.startsWith('This browser cannot securely')
+        ? error.message
+        : 'The authentication service is unreachable.';
+      return { success: false, status: 0, error: message, source: 'real_backend', timestamp };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  private static async refreshAuthSession(): Promise<boolean> {
+    if (this.authRefresh) return this.authRefresh;
+    const token = this.refreshToken;
+    if (!token) return false;
+    this.authRefresh = (async () => {
+      const result = await this.requestSession('/auth/refresh', { refresh_token: token });
+      if (result.success && result.data) return true;
+      if (result.status === 401 || result.status === 403) this.clearAuthSession();
+      return false;
+    })();
+    try {
+      return await this.authRefresh;
+    } finally {
+      this.authRefresh = null;
+    }
+  }
+
+  public static async signOut(): Promise<boolean> {
+    const token = this.accessToken;
+    this.clearAuthSession();
+    if (!token) return true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetch(`${this.apiBaseUrl}/auth/sign-out`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal
+      });
+      return response.ok || response.status === 401;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   private static trackVaultObjectUrl(blob: Blob): string {
     const url = URL.createObjectURL(blob);
     this.vaultObjectUrls.add(url);
@@ -126,69 +257,69 @@ export class ApiService {
   }
 
   public static setUser(user: User) {
-    // Persona switch ends the previous vault session: never carry keys, decrypted URLs, or dev JWTs across users.
+    // Never carry vault keys or decrypted URLs across staff sessions.
     if (!this.user || this.user.id !== user.id) {
       this.clearVaultSecrets();
-      if (this.devAutoLogin) this.accessToken = '';
     }
     this.user = user;
-    if (this.devAutoLogin && !this.accessToken) void this.ensureDevToken();
   }
 
   public static getUser(): User {
+    return this.currentUser();
+  }
+
+  private static currentUser(): User {
+    if (!this.user) throw new Error('Staff sign-in is required for this request.');
     return this.user;
   }
 
-  public static setAccessToken(token: string) {
-    this.accessToken = token;
-  }
-
-  public static async ensureDevToken(): Promise<void> {
-    if (!this.devAutoLogin || this.forceMock || this.accessToken) return;
-    if (this.devTokenRefresh) return this.devTokenRefresh;
-    this.devTokenRefresh = this.mintDevToken();
-    try {
-      await this.devTokenRefresh;
-    } finally {
-      this.devTokenRefresh = null;
-    }
-  }
-
-  private static async mintDevToken(): Promise<void> {
-    try {
-      const res = await fetch(`${this.apiBaseUrl}/_stub/dev-token`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ staff_id: this.user.id })
-      });
-      if (!res.ok) return;
-      const body = await res.json().catch(() => null);
-      if (typeof body?.access_token === 'string' && body.access_token) {
-        this.accessToken = body.access_token;
-      }
-    } catch {
-      // Leave unauthenticated; live requests surface the normal auth error.
-    }
-  }
-
-  /** Authenticated fetch with at most one dev-token refresh/retry after a 401.
-   *  Production and manually configured JWTs keep the original single-request behavior. */
+  /** Refresh the authenticated staff session once when it expires or the backend returns 401. */
   private static async authenticatedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
-    if (this.devAutoLogin && !this.forceMock) await this.ensureDevToken();
+    if (this.refreshToken && Date.now() >= this.accessTokenExpiresAt - 30000) {
+      if (!await this.refreshAuthSession()) {
+        if (this.refreshToken) return this.authUnavailableResponse();
+        this.expireAuthSession();
+        return this.unauthorizedResponse();
+      }
+    }
     const requestWithToken = (token: string) => {
       const headers = new Headers(init.headers);
       if (token) headers.set('Authorization', `Bearer ${token}`);
       return fetch(input, { ...init, headers });
     };
-    const rejectedToken = this.accessToken;
-    const response = await requestWithToken(rejectedToken);
-    if (response.status !== 401 || !this.devAutoLogin || this.forceMock) return response;
+    const response = await requestWithToken(this.accessToken);
+    if (response.status !== 401) return response;
+    if (this.refreshToken) {
+      if (await this.refreshAuthSession()) {
+        const retry = await requestWithToken(this.accessToken);
+        if (retry.status !== 401) return retry;
+        this.expireAuthSession();
+        return retry;
+      }
+      if (this.refreshToken) return this.authUnavailableResponse();
+    }
+    this.expireAuthSession();
+    return response;
+  }
 
-    // If another concurrent request already refreshed the credential, reuse it; otherwise mint once.
-    if (this.accessToken === rejectedToken) this.accessToken = '';
-    await this.ensureDevToken();
-    if (!this.accessToken || this.accessToken === rejectedToken) return response;
-    return requestWithToken(this.accessToken);
+  private static expireAuthSession(): void {
+    this.clearAuthSession();
+    window.dispatchEvent(new CustomEvent('incognito:auth-expired'));
+  }
+
+  private static unauthorizedResponse(): Response {
+    return new Response(JSON.stringify({ detail: { reason: 'staff_auth_required' } }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+
+  private static authUnavailableResponse(): Response {
+    return new Response(JSON.stringify({ detail: { reason: 'auth_unavailable',
+      message: 'The authentication service is temporarily unavailable.' } }), {
+      status: 503,
+      headers: { 'Content-Type': 'application/json' }
+    });
   }
 
   public static setForceMock(mock: boolean) {
@@ -251,27 +382,27 @@ export class ApiService {
     }
 
     // Critical Security Check: Revoked members CANNOT access the case
-    if (complaint.revokedMemberIds.includes(this.user.id)) {
-      throw new Error(`403: Forbidden - Access Revoked. Member ${this.user.name} (${this.user.role}) was removed from Case ${complaintId} following independent challenge adjudication.`);
+    if (complaint.revokedMemberIds.includes(this.currentUser().id)) {
+      throw new Error(`403: Forbidden - Access Revoked. Member ${this.currentUser().name} (${this.currentUser().role}) was removed from Case ${complaintId} following independent challenge adjudication.`);
     }
 
     // Role-specific case authorization:
     // HR Reviewers and Ombudspersons have supervisory access
-    if (this.user.role === 'hr_reviewer' || this.user.role === 'independent_reviewer' || this.user.role === 'administrator') {
+    if (this.currentUser().role === 'hr_reviewer' || this.currentUser().role === 'independent_reviewer' || this.currentUser().role === 'administrator') {
       return;
     }
 
     // Assigned investigator check
-    if (this.user.role === 'assigned_investigator') {
-      if (complaint.assignedInvestigatorId === this.user.id) {
+    if (this.currentUser().role === 'assigned_investigator') {
+      if (complaint.assignedInvestigatorId === this.currentUser().id) {
         return;
       }
       throw new Error(`403: Forbidden - You are not the assigned investigator for Case ${complaintId}.`);
     }
 
     // Committee member check
-    if (this.user.role === 'committee_member') {
-      if (complaint.committeeMemberIds.includes(this.user.id)) {
+    if (this.currentUser().role === 'committee_member') {
+      if (complaint.committeeMemberIds.includes(this.currentUser().id)) {
         return;
       }
       throw new Error(`403: Forbidden - You are not an assigned committee member for Case ${complaintId}.`);
@@ -292,10 +423,10 @@ export class ApiService {
     if (live && !live.success) return live;
     // Filter reports based on permissions
     const accessible = stateComplaints.filter(c => {
-      if (c.revokedMemberIds.includes(this.user.id)) return false;
-      if (this.user.role === 'hr_reviewer' || this.user.role === 'independent_reviewer') return true;
-      if (this.user.role === 'assigned_investigator') return c.assignedInvestigatorId === this.user.id;
-      if (this.user.role === 'committee_member') return c.committeeMemberIds.includes(this.user.id);
+      if (c.revokedMemberIds.includes(this.currentUser().id)) return false;
+      if (this.currentUser().role === 'hr_reviewer' || this.currentUser().role === 'independent_reviewer') return true;
+      if (this.currentUser().role === 'assigned_investigator') return c.assignedInvestigatorId === this.currentUser().id;
+      if (this.currentUser().role === 'committee_member') return c.committeeMemberIds.includes(this.currentUser().id);
       return false;
     });
 
@@ -356,7 +487,7 @@ export class ApiService {
 
     // Security check: Challenged members CANNOT see challenges against themselves
     const visibleChallenges = poolFiltered.filter(ch => {
-      if (ch.challengedMemberId === this.user.id) {
+      if (ch.challengedMemberId === this.currentUser().id) {
         return false; // Redacted for the challenged party
       }
       return true;
@@ -386,7 +517,7 @@ export class ApiService {
     }
 
     // Security check:
-    if (challenge.challengedMemberId === this.user.id) {
+    if (challenge.challengedMemberId === this.currentUser().id) {
       return {
         success: false,
         status: 403,
@@ -424,11 +555,11 @@ export class ApiService {
     }
 
     // Independent reviewer separation:
-    if (this.user.role !== 'independent_reviewer' && this.user.role !== 'administrator') {
+    if (this.currentUser().role !== 'independent_reviewer' && this.currentUser().role !== 'administrator') {
       return {
         success: false,
         status: 403,
-        error: `403: Forbidden - Only an authorized Independent Reviewer (e.g. Dr. Aris Thorne) may adjudicate committee challenges. Current user role: ${this.user.role}`,
+        error: `403: Forbidden - Only an authorized Independent Reviewer may adjudicate committee challenges. Current user role: ${this.currentUser().role}`,
         source: 'stateful_mock',
         timestamp: new Date().toISOString()
       };
@@ -456,7 +587,7 @@ export class ApiService {
       challenge.status = 'approved_access_revoked';
       challenge.decisionRationale = rationale;
       challenge.decidedAt = now;
-      challenge.independentReviewerId = this.user.id;
+      challenge.independentReviewerId = this.currentUser().id;
 
       // 2. Revoke the challenged member from case access!
       const challengedId = challenge.challengedMemberId;
@@ -493,7 +624,7 @@ export class ApiService {
         complaintId: complaint.id,
         eventType: 'challenge_adjudicated_revoked',
         timestamp: now,
-        actorRef: `${this.user.name} (${this.user.title})`,
+        actorRef: `${this.currentUser().name} (${this.currentUser().title})`,
         details: `Challenge #${challenge.id} upheld. Access permanently revoked for ${challenge.challengedMemberName}. Legal rationale: "${rationale}".`,
         sha256Proof: '7d32a90184b2c019488a0918230bc71a80491823019bc0192481092bb4101924',
         merkleRoot: '0x9948201bc019248102948bc0192481029481092a18230bc71a80491823019bc0',
@@ -523,7 +654,7 @@ export class ApiService {
       challenge.status = 'rejected_assignment_maintained';
       challenge.decisionRationale = rationale;
       challenge.decidedAt = now;
-      challenge.independentReviewerId = this.user.id;
+      challenge.independentReviewerId = this.currentUser().id;
       complaint.status = 'investigation_active';
       complaint.requiredNextAction = `Challenge dismissed by Independent Ombudsperson. Committee maintained with documented review rationale.`;
     }
@@ -546,7 +677,7 @@ export class ApiService {
     }
     if (live && !live.success) return live;
     // Only assigned investigator can see full invitation responses
-    const isAssigned = this.user.role === 'assigned_investigator' || this.user.role === 'administrator';
+    const isAssigned = this.currentUser().role === 'assigned_investigator' || this.currentUser().role === 'administrator';
 
     const invitations = stateWitnesses.filter(w => w.complaintId === complaintId);
     
@@ -609,7 +740,7 @@ export class ApiService {
       return live;
     }
     if (live && !live.success) return live;
-    if (this.user.role !== 'assigned_investigator' && this.user.role !== 'administrator') {
+    if (this.currentUser().role !== 'assigned_investigator' && this.currentUser().role !== 'administrator') {
       return {
         success: false,
         status: 403,
@@ -680,7 +811,7 @@ export class ApiService {
       const now = new Date().toISOString();
       const newMsg = {
         id: `msg-${Date.now()}`,
-        sender: `${this.user.name} (${this.user.title})`,
+        sender: `${this.currentUser().name} (${this.currentUser().title})`,
         text,
         timestamp: now,
         isEncrypted: true
@@ -692,7 +823,7 @@ export class ApiService {
         complaintId,
         eventType: 'witness_statement_recorded',
         timestamp: now,
-        actorRef: `${this.user.name} (${this.user.title})`,
+        actorRef: `${this.currentUser().name} (${this.currentUser().title})`,
         details: `Incident observation / evidence note recorded: "${text.slice(0, 100)}${text.length > 100 ? '…' : ''}".`,
         sha256Proof: '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
         merkleRoot: '0x8849bca0199248bbca019248bca019248bca019248bca019248bca019248bc01',
@@ -803,7 +934,7 @@ export class ApiService {
       complaintId,
       eventType: 'committee_assigned',
       timestamp: now,
-      actorRef: `${this.user.name} (${this.user.title})`,
+      actorRef: `${this.currentUser().name} (${this.currentUser().title})`,
       details: `Independent 3-member committee assigned to case ${complaintId}: ${memberIds.map(id => stateCommitteePool.find(m => m.id === id)?.name || id).join(', ')}.`,
       // Demo mode has no chain: no hashes, block or transaction are invented for this entry.
       sha256Proof: '',
@@ -923,7 +1054,7 @@ export class ApiService {
     complaintId: string,
     evidenceId: string
   ): Promise<ApiResponse<{ url: string; mime: string; sha256: string; decrypted?: boolean }>> {
-    const staffId = this.user.id;
+    const staffId = this.currentUser().id;
     const privateKey = this.vaultPrivateKeys.get(staffId);
     if (!privateKey) {
       return {
@@ -954,7 +1085,7 @@ export class ApiService {
         { expectedCaseId: complaintId, expectedEvidenceId: evidenceId }
       );
       // If the user switched/logged out while decryption was running, discard the plaintext.
-      if (this.user.id !== staffId) {
+      if (this.currentUser().id !== staffId) {
         result.plaintext.fill(0);
         throw { code: 'session_changed' };
       }
@@ -1014,13 +1145,4 @@ export class ApiService {
     }
   }
 
-  // Reset state helper for testing & judges
-  public static resetDemoState(): void {
-    this.clearVaultSecrets();
-    stateComplaints = JSON.parse(JSON.stringify(INITIAL_COMPLAINTS));
-    stateChallenges = JSON.parse(JSON.stringify(INITIAL_CHALLENGES));
-    stateCommitteePool = JSON.parse(JSON.stringify(COMMITTEE_POOL));
-    stateWitnesses = JSON.parse(JSON.stringify(INITIAL_WITNESS_INVITATIONS));
-    stateAuditEvents = JSON.parse(JSON.stringify(INITIAL_AUDIT_EVENTS));
-  }
 }

@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { CheckCircle2, Clock, Lock, RefreshCw, Scale, UserCheck, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock, Lock, RefreshCw, Scale, XCircle } from 'lucide-react';
 import { CommitteeChallenge } from '../../types/committee';
 import { ApiService } from '../../services/api';
 import { useAuth } from '../../hooks/useAuth';
 import { DEMO_USERS } from '../../types/auth';
 import { Notice } from '../ui/Notice';
 import { formatDateTime, shortHash } from '../../lib/format';
-import { staffName } from '../../lib/people';
+import { hasPermission, staffName } from '../../lib/people';
 
 interface ChallengeReviewPanelProps {
   challenge: CommitteeChallenge;
@@ -39,7 +39,7 @@ const STATUS = {
 } as const;
 
 export function ChallengeReviewPanel({ challenge, onDecisionApplied }: ChallengeReviewPanelProps) {
-  const { currentUser, switchUser } = useAuth();
+  const { currentUser } = useAuth();
   const replacements = DEMO_USERS.filter((u) => u.role === 'committee_member' && u.id !== challenge.challengedMemberId);
   const [rationale, setRationale] = useState('');
   const [replacementId, setReplacementId] = useState(
@@ -50,7 +50,7 @@ export function ChallengeReviewPanel({ challenge, onDecisionApplied }: Challenge
 
   // A challenged member never sees the particulars of a challenge against them.
   const isChallengedMember = currentUser.id === challenge.challengedMemberId;
-  const isIndependentReviewer = currentUser.role === 'independent_reviewer' || currentUser.role === 'administrator';
+  const isIndependentReviewer = hasPermission(currentUser, 'hr.challenges.decide');
   const isPending = challenge.status === 'pending_independent_review';
   const status = STATUS[challenge.status];
 
@@ -132,15 +132,7 @@ export function ChallengeReviewPanel({ challenge, onDecisionApplied }: Challenge
       {isPending ? (
         <div className="mt-4 space-y-4">
           {!isIndependentReviewer && (
-            <Notice
-              tone="locked"
-              action={
-                <button className="btn btn-secondary btn-sm" onClick={() => switchUser('usr_aris')}>
-                  <UserCheck />
-                  Switch to Dr. Aris Thorne
-                </button>
-              }
-            >
+            <Notice tone="locked">
               Only an independent reviewer can decide. You are viewing as {currentUser.name}.
             </Notice>
           )}
@@ -199,7 +191,7 @@ export function ChallengeReviewPanel({ challenge, onDecisionApplied }: Challenge
           {feedback.message}
           {feedback.upheld && (
             <span className="mt-1 block text-xs">
-              To see enforcement, switch persona to {challenge.challengedMemberName} and open {challenge.complaintId}.
+              {challenge.challengedMemberName} can no longer access {challenge.complaintId}.
             </span>
           )}
         </Notice>

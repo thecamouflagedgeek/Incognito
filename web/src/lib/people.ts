@@ -10,8 +10,12 @@ export const ROLE_LABEL: Record<UserRole, string> = {
   assigned_investigator: 'Investigator',
   committee_member: 'Committee Member',
   independent_reviewer: 'Independent Reviewer',
-  administrator: 'Administrator'
+  administrator: 'HR Admin'
 };
+
+export function hasPermission(user: { permissions?: string[] }, permission: string): boolean {
+  return user.permissions?.includes(permission) ?? false;
+}
 
 export function initials(name: string): string {
   return name

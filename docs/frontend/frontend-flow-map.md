@@ -377,25 +377,20 @@ flowchart TD
   - **Error:** no error state.
 
 #### Case Dossier `report_details`
-- **Top bar:** **Back to Complaints Roster**; severity and status badges.
-- **Header card:**
-  - Case ID, reporter token, title.
-  - If under challenge: an amber banner with **Review in Committee**.
-  - Narrative ("Grievance Particulars").
-  - Metadata: department scope, submitted time, blockchain seal reference.
-  - Committee chips, with a revoked chip, and **Manage Committee Pool →**.
-- **Case outcome & legal record** (`components/case/CaseActionsPanel.tsx`):
-  - **Legal Evidence Package (PDF):** export roles only; downloads the file and shows a confirmation with the export ID.
-  - **Related cases:** "same subject" chips (amber) and "similarity 0.xx" chips (purple); clicking opens that case.
-  - **Resolution:**
-    - When resolved: outcome, summary and actions.
-    - Otherwise, for resolve roles in live mode: a form with outcome, summary (at least 15 characters) and reform actions
-      (comma-separated), then **Record resolution**.
-  - Success and error messages show inline.
-- **Cryptographic Evidence Vault:**
-  - Per file: name, size, SHA-256, ZK commitment, and **Verify Seal** (or "Proof Validated").
-  - "Encrypted at Rest" badge and a private-storage notice.
-- **Witness Quorum panel:** the same component as the Witness Quorum page (below).
+- **Persistent case header:** case ID, reporter token, title, department/category/filed metadata, severity, actual
+  backend status, and the backend-provided next required action. Under challenge, an alert links to its Committee
+  section.
+- **Workspace stepper:** six clickable sections with Previous/Next controls. This is local navigation only; changing
+  sections does not update case workflow status. In-progress section forms remain mounted while hidden so drafts are
+  retained during navigation.
+  1. **Report:** submitted narrative, severity and integrity cues, related-case analysis, and anonymity proof.
+  2. **Evidence:** existing evidence vault with attachments, hashes, view and integrity-verification actions.
+  3. **Committee:** assigned members, investigator, revoked-member records, and any pending challenge review. The
+     challenge component enforces its existing reviewer and challenged-member restrictions.
+  4. **Witnesses:** quorum summary, invitation workflow, and participation status.
+  5. **Investigation:** Share Incident Details, access-controlled case communications, and the HR investigation
+     timeline/audit events.
+  6. **Resolution:** outcome/findings, reform actions, and permission-gated Legal Evidence Package (PDF) export.
 - **States:**
   - **Loading:** "Verifying backend case authorization…".
   - **403 / error:** `AccessDeniedBanner` (red; message from the server; fixed "Security Audit Receipt" lines; **Back to

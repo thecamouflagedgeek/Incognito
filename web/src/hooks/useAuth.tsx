@@ -1,88 +1,112 @@
-import React, { useState, useEffect, createContext, useContext } from 'react';
-import { User, DEMO_USERS, DASHBOARD_ACCOUNTS } from '../types/auth';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { ApiService } from '../services/api';
+import type { User } from '../types/auth';
+import { hashFor, type NavPage } from '../components/layout/nav';
+
+type AuthStatus = 'loading' | 'unauthenticated' | 'authenticating' | 'authenticated';
 
 interface AuthContextType {
-  currentUser: User;
-  allUsers: User[];
-  dashboardUsers: User[];
-  switchUser: (userId: string) => void;
-  canReviewChallenges: boolean;
-  canManageQuorum: boolean;
-  isRevokedFromCase: (caseId: string) => boolean;
-  resetDemoState: () => void;
+  currentUser: User | null;
+  status: AuthStatus;
+  error: string | null;
+  signIn: (email: string, password: string) => Promise<boolean>;
+  signOut: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [currentUser, setCurrentUser] = useState<User>(() => {
-    return DEMO_USERS[0]; // Sarah Jenkins (HR Reviewer)
-  });
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [status, setStatus] = useState<AuthStatus>('loading');
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    ApiService.setUser(currentUser);
-  }, [currentUser]);
-
-  // Session termination / tab close: clear browser vault keys and revoke decrypted Blob URLs.
-  useEffect(() => {
-    const clear = () => ApiService.endSession();
-    window.addEventListener('pagehide', clear);
-    window.addEventListener('beforeunload', clear);
-    return () => {
-      window.removeEventListener('pagehide', clear);
-      window.removeEventListener('beforeunload', clear);
-      clear();
-    };
+  const loadStaffProfile = useCallback(async (redirectToDashboard = false) => {
+    const response = await ApiService.getStaffProfile();
+    if (!response.success || !response.data) {
+      ApiService.clearAuthSession();
+      return false;
+    }
+    const profile = response.data;
+    const validRoles = ['hr_reviewer', 'assigned_investigator', 'committee_member', 'independent_reviewer', 'administrator'];
+    if (!profile.id || !profile.name || !validRoles.includes(profile.role)
+      || !Array.isArray(profile.permissions) || !Array.isArray(profile.allowed_pages)
+      || !profile.dashboard || !profile.allowed_pages.includes(profile.dashboard)) {
+      ApiService.clearAuthSession();
+      return false;
+    }
+    if (redirectToDashboard) {
+      window.history.replaceState(null, '', hashFor(profile.dashboard as NavPage));
+    }
+    ApiService.setUser(profile);
+    setCurrentUser(profile);
+    setStatus('authenticated');
+    return true;
   }, []);
 
-  const switchUser = (userId: string) => {
-    const selected = DEMO_USERS.find(u => u.id === userId);
-    if (selected) {
-      // Persona switch clears the previous user's vault keys and decrypted evidence URLs.
-      if (selected.id !== currentUser.id) ApiService.clearVaultSecrets();
-      setCurrentUser(selected);
-      ApiService.setUser(selected);
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const restored = await ApiService.restoreSession();
+      if (!active) return;
+      const authenticated = restored && await loadStaffProfile();
+      if (active && !authenticated) setStatus('unauthenticated');
+    })();
+
+    const onExpired = () => {
+      setCurrentUser(null);
+      setStatus('unauthenticated');
+      setError('Your session expired. Sign in again to continue.');
+    };
+    window.addEventListener('incognito:auth-expired', onExpired);
+    const clearVault = () => ApiService.endSession();
+    window.addEventListener('pagehide', clearVault);
+    window.addEventListener('beforeunload', clearVault);
+    return () => {
+      active = false;
+      window.removeEventListener('incognito:auth-expired', onExpired);
+      window.removeEventListener('pagehide', clearVault);
+      window.removeEventListener('beforeunload', clearVault);
+      clearVault();
+    };
+  }, [loadStaffProfile]);
+
+  const signIn = useCallback(async (email: string, password: string) => {
+    setStatus('authenticating');
+    setError(null);
+    const response = await ApiService.signIn(email, password);
+    if (!response.success) {
+      setStatus('unauthenticated');
+      setError(response.error || 'Unable to sign in. Try again.');
+      return false;
     }
-  };
-
-  const resetDemoState = () => {
-    ApiService.clearVaultSecrets();
-    ApiService.resetDemoState();
-    // Default back to Sarah Jenkins
-    setCurrentUser(DEMO_USERS[0]);
-    ApiService.setUser(DEMO_USERS[0]);
-  };
-
-  const canReviewChallenges = currentUser.role === 'independent_reviewer' || currentUser.role === 'administrator';
-  const canManageQuorum = currentUser.role === 'assigned_investigator' || currentUser.role === 'administrator';
-
-  const isRevokedFromCase = (_caseId: string) => {
+    if (await loadStaffProfile(true)) return true;
+    setStatus('unauthenticated');
+    setError('This account is not authorized for the staff dashboard.');
     return false;
-  };
+  }, [loadStaffProfile]);
 
-  return (
-    <AuthContext.Provider
-      value={{
-        currentUser,
-        allUsers: DEMO_USERS,
-        dashboardUsers: DASHBOARD_ACCOUNTS,
-        switchUser,
-        canReviewChallenges,
-        canManageQuorum,
-        isRevokedFromCase,
-        resetDemoState
-      }}
-    >
-      {children}
-    </AuthContext.Provider>
-  );
+  const signOut = useCallback(async () => {
+    const revocation = ApiService.signOut();
+    setCurrentUser(null);
+    setStatus('unauthenticated');
+    const revoked = await revocation;
+    setError(revoked ? null : 'Signed out on this device. Remote session revocation could not be confirmed.');
+  }, []);
+
+  const value = useMemo(() => ({ currentUser, status, error, signIn, signOut }),
+    [currentUser, status, error, signIn, signOut]);
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
-export function useAuth() {
+export function useAuthState() {
   const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
+  if (!context) throw new Error('useAuthState must be used within an AuthProvider');
   return context;
+}
+
+export function useAuth(): AuthContextType & { currentUser: User } {
+  const context = useAuthState();
+  if (!context.currentUser) throw new Error('useAuth must be used inside an authenticated route');
+  return { ...context, currentUser: context.currentUser };
 }

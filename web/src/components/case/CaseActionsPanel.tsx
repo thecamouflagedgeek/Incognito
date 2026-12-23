@@ -3,6 +3,7 @@ import { useAutoRefresh, refreshDashboard } from '../../hooks/useAutoRefresh';
 import { CheckCircle2, FileDown, Gavel, RefreshCw } from 'lucide-react';
 import { ApiService } from '../../services/api';
 import { useAuth } from '../../hooks/useAuth';
+import { hasPermission } from '../../lib/people';
 import { Complaint } from '../../types/complaint';
 import { RelatedCases, ResolutionOutcome } from '../../types/intelligence';
 import { Section } from '../ui/Section';
@@ -31,8 +32,8 @@ export function CaseOutcomePanel({ complaint, onChanged }: CaseOutcomePanelProps
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState<'export' | 'resolve' | null>(null);
 
-  const canExport = ['assigned_investigator', 'hr_reviewer', 'independent_reviewer', 'administrator'].includes(currentUser.role);
-  const canResolve = ['assigned_investigator', 'hr_reviewer', 'administrator'].includes(currentUser.role);
+  const canExport = hasPermission(currentUser, 'hr.cases.export');
+  const canResolve = hasPermission(currentUser, 'hr.cases.resolve');
 
   useEffect(() => setMessage(null), [complaint.id, currentUser.id]);
 

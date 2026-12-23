@@ -8,13 +8,16 @@ export type UserRole =
 export interface User {
   id: string;
   name: string;
-  email: string;
   role: UserRole;
   title: string;
-  department: string;
-  avatar: string;
-  assignedCaseIds: string[];
-  conflictedCaseIds: string[];
+  permissions?: string[];
+  dashboard?: string;
+  allowed_pages?: string[];
+  email?: string;
+  department?: string;
+  avatar?: string;
+  assignedCaseIds?: string[];
+  conflictedCaseIds?: string[];
 }
 
 export const DEMO_USERS: User[] = [

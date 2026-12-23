@@ -23,7 +23,7 @@ import { Skeleton, SkeletonRows } from '../components/ui/Skeleton';
 import { AuditStatusChip } from '../components/audit/AuditStatusChip';
 import { NavPage } from '../components/layout/nav';
 import { useAuth } from '../hooks/useAuth';
-import { ROLE_LABEL } from '../lib/people';
+import { hasPermission, ROLE_LABEL } from '../lib/people';
 import { SEVERITY_ORDER, isOpen, relativeTime } from '../lib/format';
 import { CaseProgressCalendarModal } from '../components/case/CaseProgressCalendarModal';
 
@@ -125,7 +125,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
     )
     .slice(0, 5);
 
-  const canAdjudicate = currentUser.role === 'independent_reviewer' || currentUser.role === 'administrator';
+  const canAdjudicate = hasPermission(currentUser, 'hr.challenges.decide');
 
   // Next actions come only from live state: pending challenges, new reports, critical cases, witness responses.
   const actions: NextAction[] = [

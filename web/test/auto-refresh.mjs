@@ -19,9 +19,34 @@ try {
   await page.setRequestInterception(true);
   page.on('request', async request => {
     const path = new URL(request.url()).pathname;
+    const corsHeaders = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    };
+    if (request.method() === 'OPTIONS') { await request.respond({ status: 204, headers: corsHeaders, body: '' }); return; }
+    if (path === '/auth/sign-in' || path === '/auth/refresh') {
+      await request.respond({
+        status: 200,
+        contentType: 'application/json',
+        headers: corsHeaders,
+        body: JSON.stringify({ access_token: 'test-access-token', refresh_token: 'test-refresh-token', expires_in: 300, token_type: 'bearer' }),
+      });
+      return;
+    }
+    if (path === '/auth/sign-out') { await request.respond({ status: 204, headers: corsHeaders, body: '' }); return; }
     if (!path.startsWith('/hr/')) { await request.continue(); return; }
     let data = [], status = 200;
-    if (path === '/hr/cases') { caseRequests++; data = cases; }
+    if (path === '/hr/me') {
+      data = {
+        id: 'usr_elena', name: 'Elena Rostova', role: 'assigned_investigator', title: 'Lead Investigator',
+        permissions: ['hr.cases.list', 'hr.cases.read', 'hr.cases.messages.send', 'hr.cases.resolve', 'hr.witnesses.invite'],
+        dashboard: 'inbox', allowed_pages: ['dashboard', 'reports', 'report_details', 'witness', 'inbox'],
+      };
+    } else if (path === '/hr/cases') { caseRequests++; data = cases; }
+    else if (path === `/hr/cases/${report.id}/related`) {
+      data = { repeat: { possible_repeat: false, basis: 'No matching cases.', case_ids: [], limitation: '' }, similar: [] };
+    }
     else if (path.endsWith('/messages')) {
       if (denied) { status = 403; data = { detail: { reason: 'forbidden' } }; }
       else if (request.method() === 'POST') {
@@ -37,6 +62,10 @@ try {
     await page.evaluate(id => document.querySelector(`[data-nav="${id}"]`).click(), id);
   };
   await page.goto(process.env.DASHBOARD_URL ?? 'http://127.0.0.1:5173', { waitUntil: 'networkidle0' });
+  await page.type('input[name="email"]', 'staff@example.org');
+  await page.type('input[name="password"]', 'test-password');
+  await page.click('button[type="submit"]');
+  await page.waitForSelector('[data-nav="reports"]');
   await clickNav('reports');
   cases = [report];
   await page.waitForFunction(id => document.body.innerText.includes(id), { timeout: 10000 }, report.id);
@@ -53,7 +82,32 @@ try {
   await clickNav('reports');
   await page.waitForSelector('table tbody tr');
   await page.locator('table tbody tr').click();
+  await page.waitForSelector('[data-case-section="report"]:not([hidden])');
+  const caseStatus = await page.$eval('[data-case-status]', el => el.getAttribute('data-case-status'));
+  await page.evaluate(() => document.querySelector('[data-case-next]').click());
+  await page.waitForSelector('[data-case-section="evidence"]:not([hidden])');
+  await page.evaluate(() => document.querySelector('[data-case-previous]').click());
+  await page.waitForSelector('[data-case-section="report"]:not([hidden])');
+  await page.evaluate(() => document.querySelector('[data-case-step="investigation"]').click());
+  await page.waitForSelector('[data-case-section="investigation"]:not([hidden])');
   await page.waitForFunction(() => document.body.innerText.includes('HR Investigation Timeline'));
+  const detailsDraft = 'Unsubmitted incident details draft';
+  const detailsInput = 'textarea[placeholder="Type incident details, witnesses, or evidence here..."]';
+  await page.type(detailsInput, detailsDraft);
+  await page.evaluate(() => document.querySelector('[data-case-step="report"]').click());
+  await page.waitForSelector('[data-case-section="report"]:not([hidden])');
+  assert.equal(await page.$$eval('[data-case-section]:not([hidden])', sections => sections.length), 1);
+  await page.evaluate(() => document.querySelector('[data-case-step="investigation"]').click());
+  await page.waitForSelector('[data-case-section="investigation"]:not([hidden])');
+  assert.equal(await page.$eval(detailsInput, el => el.value), detailsDraft, 'Incident draft survives section changes');
+  assert.equal(await page.$eval('[data-case-status]', el => el.getAttribute('data-case-status')), caseStatus, 'Section navigation does not change case status');
+  await page.evaluate(() => document.querySelector('[data-case-step="evidence"]').click());
+  await page.waitForSelector('[data-case-section="evidence"]:not([hidden])');
+  await page.setViewport({ width: 390, height: 844 });
+  await page.evaluate(() => document.querySelector('[data-case-step="report"]').click());
+  await page.waitForSelector('[data-case-section="report"]:not([hidden])');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, 'Case workspace fits a mobile viewport');
+  await page.setViewport({ width: 1440, height: 1000 });
 
   messages = [message('reporter-1' , 'Anonymous Reporter', 'Fictional reporter message.'), message('staff-1', 'Investigation team (Elena Rostova)', 'Fictional reviewer reply.')];
   await clickNav('inbox');
@@ -77,5 +131,5 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes('Conversation access restricted'), { timeout: 10000 });
   assert.equal(await page.$('[data-message-side]'), null, 'Revoked conversation content was removed');
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ newReportsUpdateAutomatically: true, incomingMessagesUpdateAutomatically: true, oppositeMessageSides: true, draftPreservedOnRefreshAndFailure: true, replyAppearsImmediately: true, deniedMessagesCleared: true, caseCalendarRenders: true, investigationTimelineRenders: true, witnessViewRenders: true }));
+  console.log(JSON.stringify({ newReportsUpdateAutomatically: true, incomingMessagesUpdateAutomatically: true, oppositeMessageSides: true, draftPreservedOnRefreshAndFailure: true, replyAppearsImmediately: true, deniedMessagesCleared: true, caseCalendarRenders: true, investigationTimelineRenders: true, caseSectionsNavigate: true, sectionFormsPreserveDrafts: true, sectionNavigationPreservesCaseStatus: true, caseWorkspaceFitsMobile: true, witnessViewRenders: true }));
 } finally { await browser.close(); }

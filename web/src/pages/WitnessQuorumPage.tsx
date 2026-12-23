@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useAccessibleCases } from '../hooks/useAccessibleCases';
 import { useAuth } from '../hooks/useAuth';
+import { hasPermission } from '../lib/people';
 import { useAutoRefresh, refreshDashboard } from '../hooks/useAutoRefresh';
 import { ApiService } from '../services/api';
 import { WitnessInvitation } from '../types/witness';
@@ -61,8 +62,7 @@ export function WitnessQuorumPage() {
 
   const threadEndRef = useRef<HTMLDivElement>(null);
 
-  const isAssignedInvestigator =
-    currentUser.role === 'assigned_investigator' || currentUser.role === 'administrator';
+  const isAssignedInvestigator = hasPermission(currentUser, 'hr.witnesses.invite');
 
   const activeCase = cases.find((c) => c.id === selectedCaseId);
 

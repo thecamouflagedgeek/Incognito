@@ -3,6 +3,7 @@ import { X, Send, ShieldCheck, AlertCircle, Copy, Check } from 'lucide-react';
 import { ApiService } from '../../services/api';
 import { useAuth } from '../../hooks/useAuth';
 import { useAccessibleCases } from '../../hooks/useAccessibleCases';
+import { hasPermission } from '../../lib/people';
 
 interface ApiSecurityModalProps {
   isOpen: boolean;
@@ -10,7 +11,7 @@ interface ApiSecurityModalProps {
 }
 
 export function ApiSecurityModal({ isOpen, onClose }: ApiSecurityModalProps) {
-  const { currentUser, allUsers, switchUser } = useAuth();
+  const { currentUser } = useAuth();
   // Probe a real case so the access-control demo hits the live backend; INC-892 only exists in mock mode.
   const { selectedCaseId } = useAccessibleCases();
   const demoCase = selectedCaseId || 'INC-892';
@@ -88,7 +89,7 @@ export function ApiSecurityModal({ isOpen, onClose }: ApiSecurityModalProps) {
           statusText: 'OK',
           body: {
             invitations: res.data,
-            note: currentUser.role === 'assigned_investigator' ? 'Investigator Privilege: Full acceptance records unmasked.' : 'Masked view: Participation records hidden for reporter & witness security.'
+            note: hasPermission(currentUser, 'hr.witnesses.invite') ? 'Investigator Privilege: Full acceptance records unmasked.' : 'Masked view: Participation records hidden for reporter & witness security.'
           },
           headers: {
             'content-type': 'application/json'
@@ -150,7 +151,7 @@ export function ApiSecurityModal({ isOpen, onClose }: ApiSecurityModalProps) {
             </span>
             <div>
               <h2 id="api-shell-title" className="text-base font-semibold">API shell</h2>
-              <p className="text-xs text-white/60">Call the backend as any persona and see exactly what the server returns, including refusals.</p>
+              <p className="text-xs text-white/60">Call the backend as your staff account and see exactly what the server returns, including refusals.</p>
             </div>
           </div>
           <button autoFocus onClick={onClose} aria-label="Close API shell" className="rounded-full p-2 text-white/60 transition-colors hover:bg-white/10 hover:text-white">
@@ -166,18 +167,6 @@ export function ApiSecurityModal({ isOpen, onClose }: ApiSecurityModalProps) {
                 {currentUser.name} <span className="font-mono text-xs font-normal text-white/55">{currentUser.id} · {currentUser.role}</span>
               </p>
             </div>
-            <label className="flex items-center gap-2 text-xs text-white/60">
-              Switch caller
-              <select
-                value={currentUser.id}
-                onChange={(e) => switchUser(e.target.value)}
-                className="rounded-xl border border-white/15 bg-night-2 px-3 py-2 text-xs text-white focus:border-brand-300 focus:outline-none"
-              >
-                {allUsers.map((u) => (
-                  <option key={u.id} value={u.id}>{u.name}</option>
-                ))}
-              </select>
-            </label>
           </div>
 
           <div className="flex flex-col gap-2 sm:flex-row">

@@ -14,7 +14,13 @@ Copy-Item .env.example .env
 uvicorn app.main:app --reload --no-access-log --host 127.0.0.1 --port 8000
 ```
 
-OpenAPI docs are at `http://127.0.0.1:8000/docs`; ReDoc is at `/redoc`. API routes use `/api/v1`; health is `/health`.
+OpenAPI docs are at `http://127.0.0.1:8000/docs`; ReDoc is at `/redoc`. Staff sessions use `/auth/*`, dashboard APIs use `/hr/*`, legacy service routes use `/api/v1/*`, and health is `/health`.
+
+## Staff dashboard authentication
+
+The web dashboard uses `/auth/sign-in`, `/auth/refresh`, `/auth/sign-out`, and `/hr/me`. Configure `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in the backend environment; staff roles and dashboard permissions are resolved from provisioned staff records, not from client input or JWT role claims. The browser keeps the refresh token in tab-scoped session storage and keeps the access token in memory. Protected `/hr/*` routes continue to enforce backend RBAC independently of UI permissions.
+
+For a local dashboard walkthrough without Supabase Auth, set `DEMO_STAFF_AUTH_ENABLED=true`, `DEMO_STAFF_EMAIL`, and a unique `DEMO_STAFF_PASSWORD` (at least 16 characters) in the ignored `backend/.env`. This mode is accepted only with `APP_ENV=development` and `CHAIN_MODE=offline`; it disables Supabase-backed persistence for that process and uses synthetic in-memory data with a fixed administrator role. Demo sessions are in-memory, expire after eight hours, rotate refresh tokens, and are revoked on sign-out or backend restart. Never reuse these credentials outside the local demo or enable this mode in a deployed environment.
 
 Run checks from `backend/`:
 
