@@ -22,7 +22,8 @@ Amoy rejects a priority fee below 25 gwei. The backend uses `MIN_PRIORITY_GWEI=3
    `cd blockchain && forge script script/Deploy.s.sol --rpc-url "$AMOY_RPC_URL" --private-key "$RELAYER_PRIVATE_KEY" --broadcast --priority-gas-price 30gwei --with-gas-price 60gwei`
    Then set `REGISTRY_ADDRESS`.
 4. Create the group: `PYTHONPATH=backend .venv/bin/python scripts/create_group.py`, then set `SEMAPHORE_GROUP_ID`.
-5. Apply `backend/migrations/0040_chain.sql` in the Supabase SQL editor.
+5. Apply `backend/migrations/0040_chain.sql`, then `0070_verified_anonymity.sql`, in the Supabase SQL editor. On the shared
+   project, `0071_live_vault_checkpoint_zk_schema.sql` already covers the zk columns.
 6. Seed a rehearsal case: `PYTHONPATH=backend .venv/bin/python scripts/seed_demo_case.py INC-104`
 
 Always `set -a; source .env; set +a` first.
@@ -69,6 +70,23 @@ cd backend && ../.venv/bin/pytest tests                       # unit (chain/DB t
 anvil --fork-url https://polygon-amoy-bor-rpc.publicnode.com --chain-id 80002 &   # fresh fork, run tests within minutes
 docker run -d --rm --name incognito-pg -e POSTGRES_PASSWORD=test -p 54329:5432 postgres:16-alpine
 docker exec -i incognito-pg psql -U postgres < backend/migrations/0040_chain.sql
+docker exec -i incognito-pg psql -U postgres < backend/migrations/0070_verified_anonymity.sql
 CHAIN_TEST_RPC_URL=http://127.0.0.1:8545 TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:54329/postgres \
   ../.venv/bin/pytest tests                                   # everything (needs node + tools/proofgen npm install)
 ```
+
+## Known issue: Semaphore proofs fail on public Amoy (seen 2026-12-23)
+
+The deployed Semaphore verifier forwards a fixed gas amount to each precompile, and public Amoy now needs more:
+
+| Precompile | Verifier allows | Amoy needs |
+|---|---|---|
+| ecAdd | 200 | 540 |
+| ecMul | 8000 | 12600 |
+| pairing (4 pairs) | 241333 | 271500 |
+
+So `verifyProof` returns `false` for valid proofs at every depth tried. Anvil forks use the old costs, so fork runs
+pass. The same verifier returned `true` on Ethereum, Base and Arbitrum Sepolia, and the full enrol, prove, replay
+and anchor flow passed on an Anvil fork of Base Sepolia. To run live: deploy `CaseAuditRegistry` there, create a
+group, and point `AMOY_RPC_URL`, `REGISTRY_ADDRESS`, `SEMAPHORE_GROUP_ID` and `EXPLORER_TX_URL` at Base Sepolia
+(the variable keeps its old name). Pass `--chain-id 84532` to `app.tools.verify_audit`.

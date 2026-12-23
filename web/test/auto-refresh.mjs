@@ -9,7 +9,7 @@ const { INITIAL_COMPLAINTS } = await import('data:text/javascript;base64,' + Buf
 const report = { ...INITIAL_COMPLAINTS[0], id: 'INC-AUTO-TEST', title: 'Fictional browser test', status: 'committee_assigned', revokedMemberIds: [], activeChallengeId: null };
 let cases = [], messages = [], denied = false, sendFails = false, caseRequests = 0;
 const message = (id, sender, text) => ({ id, sender, text, timestamp: '2026-10-11T10:00:00Z', isEncrypted: false });
-const browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true });
+const browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH ?? (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : '/usr/bin/google-chrome'), headless: true });
 try {
   const page = await browser.newPage();
   await page.setViewport({ width: 1440, height: 1000 });
