@@ -75,9 +75,18 @@ CHAIN_TEST_RPC_URL=http://127.0.0.1:8545 TEST_DATABASE_URL=postgresql://postgres
   ../.venv/bin/pytest tests                                   # everything (needs node + tools/proofgen npm install)
 ```
 
-## Known issue: proofs rejected on public Amoy (seen 2026-12-23)
+## Known issue: Semaphore proofs fail on public Amoy (seen 2026-12-23)
 
-With three members in group 23, `verifyProof` returned `false` for freshly generated proofs through two public RPC
-endpoints, while the same group, identity and proof generator passed on an Anvil fork of Amoy. The roots matched and
-the signals were correct. The cause is not known. Do not rely on live submissions until a proof passes `verifyProof`
-on public Amoy.
+The deployed Semaphore verifier forwards a fixed gas amount to each precompile, and public Amoy now needs more:
+
+| Precompile | Verifier allows | Amoy needs |
+|---|---|---|
+| ecAdd | 200 | 540 |
+| ecMul | 8000 | 12600 |
+| pairing (4 pairs) | 241333 | 271500 |
+
+So `verifyProof` returns `false` for valid proofs at every depth tried. Anvil forks use the old costs, so fork runs
+pass. The same verifier returned `true` on Ethereum, Base and Arbitrum Sepolia, and the full enrol, prove, replay
+and anchor flow passed on an Anvil fork of Base Sepolia. To run live: deploy `CaseAuditRegistry` there, create a
+group, and point `AMOY_RPC_URL`, `REGISTRY_ADDRESS`, `SEMAPHORE_GROUP_ID` and `EXPLORER_TX_URL` at Base Sepolia
+(the variable keeps its old name). Pass `--chain-id 84532` to `app.tools.verify_audit`.
