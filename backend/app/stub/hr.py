@@ -18,6 +18,7 @@ import base64
 import hashlib
 import secrets
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -242,6 +243,13 @@ def audit_dtos(request: Request, case: Case) -> list[dict]:
             # Offline simulated anchors never report an externally verified commitment.
             "verificationStatus": "pending_verification" if offline else _VERIFY[e.status]})
     return out
+
+
+def audit_dtos_for_cases(request: Request, cases: list[Case]) -> list[dict]:
+    """Newest first. Each case needs several database and chain round trips, so check them in parallel."""
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        per_case = pool.map(lambda case: audit_dtos(request, case), cases)
+        return sorted((d for rows in per_case for d in rows), key=lambda d: d["timestamp"], reverse=True)
 
 
 class ResolveIn(BaseModel):
@@ -487,11 +495,7 @@ def build_hr_router() -> APIRouter:
     def audit(request: Request, case_id: str | None = None, user: Staff = Depends(staff)):
         if case_id:
             return audit_dtos(request, _case_for(request, user, case_id))
-        out = []
-        for c in _store(request).cases.values():
-            if can_access(user, c):
-                out.extend(audit_dtos(request, c))
-        return sorted(out, key=lambda d: d["timestamp"], reverse=True)
+        return audit_dtos_for_cases(request, [c for c in list(_store(request).cases.values()) if can_access(user, c)])
 
     @r.get("/cases/{case_id}/evidence/{evidence_id}/file")
     @policy("hr.evidence.read", roles=ALL_STAFF)
