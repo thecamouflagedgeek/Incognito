@@ -45,6 +45,26 @@ class PageShell extends StatelessWidget {
   final List<Widget> children;
   final int? tab;
   final bool back;
+
+  void _goBack(BuildContext context) {
+    if (context.canPop()) {
+      context.pop();
+      return;
+    }
+
+    // Some screens are reached with go() after submission or verification,
+    // which replaces the navigation stack. Provide a destination in that case.
+    final path = GoRouterState.of(context).uri.path;
+    final destination = switch (path) {
+      '/verify' => '/',
+      '/story/review' => '/story',
+      _ when path.startsWith('/case/') => '/reports',
+      '/witness' => '/inbox',
+      _ => '/home',
+    };
+    context.go(destination);
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     body: Container(
@@ -62,9 +82,10 @@ class PageShell extends StatelessWidget {
           children: [
             Row(
               children: [
-                if (back && context.canPop())
+                if (back)
                   IconButton(
-                    onPressed: () => context.pop(),
+                    tooltip: 'Back',
+                    onPressed: () => _goBack(context),
                     icon: const Icon(Icons.arrow_back_rounded),
                   ),
                 const Spacer(),
