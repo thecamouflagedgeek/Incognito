@@ -13,6 +13,7 @@
   <img src="https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/Identity-Semaphore-6A1B9A" alt="Semaphore" />
   <img src="https://img.shields.io/badge/Chain-Polygon-8247E5?logo=polygon&logoColor=white" alt="Polygon" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Proprietary-red" alt="Proprietary license" /></a>
 </p>
 
 <p align="center">
@@ -254,3 +255,7 @@ Built by **Team Deoncodes**.
 [`flutter`](https://github.com/topics/flutter) ·
 [`react`](https://github.com/topics/react) ·
 [`fastapi`](https://github.com/topics/fastapi)
+
+## License
+
+Incognito is proprietary. The respective copyright holders reserve rights to the original project materials. Use, copying, modification and distribution require written permission unless applicable law or platform terms provide otherwise. Third party components retain their own licenses. See [LICENSE](LICENSE).
