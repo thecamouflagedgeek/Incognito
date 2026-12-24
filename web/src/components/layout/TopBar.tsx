@@ -4,6 +4,7 @@ import { NAV_ITEMS, NavPage, PAGE_TITLE, activeNavId } from './nav';
 import { PersonaMenu } from './PersonaMenu';
 import { BackendStatus } from '../../hooks/useBackendStatus';
 import { useAuth } from '../../hooks/useAuth';
+import { BrandLogo } from './BrandLogo';
 
 interface TopBarProps {
   currentPage: NavPage;
@@ -16,16 +17,9 @@ interface TopBarProps {
 
 function Wordmark({ light = false }: { light?: boolean }) {
   return (
-    <span className="flex items-center gap-2.5">
-      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-600 text-white shadow-[0_4px_10px_-4px_rgb(79_51_184/0.7)]">
-        <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M12 2.5 4 5.8v5.4c0 5 3.4 9.3 8 10.3 4.6-1 8-5.3 8-10.3V5.8L12 2.5Z" />
-          <path d="M8.5 12.5h7" />
-        </svg>
-      </span>
-      <span className={`hidden text-[0.95rem] font-extrabold tracking-[0.08em] sm:inline ${light ? 'text-white' : 'text-ink'}`}>
-        INCOGNITO
-      </span>
+    <span className="flex items-center">
+      <span className="sm:hidden"><BrandLogo compact light={light} /></span>
+      <span className="hidden sm:block"><BrandLogo light={light} /></span>
     </span>
   );
 }

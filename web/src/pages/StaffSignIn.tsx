@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { LockKeyhole, ShieldCheck } from 'lucide-react';
+import { LockKeyhole } from 'lucide-react';
 import { useAuthState } from '../hooks/useAuth';
+import { BrandLogo } from '../components/layout/BrandLogo';
 
 export function StaffSignIn() {
   const { signIn, status, error } = useAuthState();
@@ -16,9 +17,7 @@ export function StaffSignIn() {
   return (
     <main className="flex min-h-screen items-center justify-center bg-canvas px-4 py-10">
       <section className="card w-full max-w-[26rem] animate-enter p-7 sm:p-9" aria-labelledby="signin-heading">
-        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-600 text-white shadow-[0_4px_12px_-4px_rgb(79_51_184/0.55)]">
-          <ShieldCheck className="h-6 w-6" aria-hidden="true" />
-        </div>
+        <BrandLogo />
         <p className="mt-6 text-xs font-bold tracking-[0.16em] text-brand-700">INCOGNITO · STAFF PORTAL</p>
         <h1 id="signin-heading" className="mt-2 text-2xl font-bold tracking-tight text-ink">Sign in securely</h1>
         <p className="mt-2 text-sm leading-relaxed text-muted">

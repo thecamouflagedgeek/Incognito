@@ -33,3 +33,5 @@ flutter:
   uses-material-design: true
   assets:
     - assets/prover/prover.html
+    - assets/branding/wordmark.png
+    - assets/branding/mark.png

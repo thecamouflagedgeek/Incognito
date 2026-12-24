@@ -89,15 +89,12 @@ class PageShell extends StatelessWidget {
                     icon: const Icon(Icons.arrow_back_rounded),
                   ),
                 const Spacer(),
-                const Icon(Icons.shield_outlined, size: 18, color: purple),
-                const SizedBox(width: 8),
-                const Text(
-                  'INCOGNITO',
-                  style: TextStyle(
-                    letterSpacing: 2,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                  ),
+                Image.asset(
+                  'assets/branding/wordmark.png',
+                  width: 92,
+                  height: 41,
+                  fit: BoxFit.contain,
+                  semanticLabel: 'INCOGNITO',
                 ),
               ],
             ),

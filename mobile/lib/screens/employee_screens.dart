@@ -22,23 +22,12 @@ class WelcomeScreen extends StatelessWidget {
     children: [
       const SizedBox(height: 28),
       Center(
-        child: Container(
-          width: 190,
-          height: 190,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: const LinearGradient(
-              colors: [Color(0xFFDCC7FA), Color(0xFFF3E0F1)],
-            ),
-            boxShadow: [
-              BoxShadow(color: purple.withValues(alpha: .1), blurRadius: 55),
-            ],
-          ),
-          child: const Icon(
-            Icons.shield_outlined,
-            size: 82,
-            color: Colors.white,
-          ),
+        child: Image.asset(
+          'assets/branding/wordmark.png',
+          width: 230,
+          height: 140,
+          fit: BoxFit.contain,
+          semanticLabel: 'INCOGNITO',
         ),
       ),
       const SizedBox(height: 44),
